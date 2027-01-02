@@ -33,6 +33,7 @@ KIWIX = "https://download.kiwix.org/zim"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 sys.path.insert(0, HERE)
 from core import coding as core_coding  # noqa: E402  (shared logic with the scripts)
+from core import assistants as core_assistants  # noqa: E402
 from core import library as core_library  # noqa: E402
 from core import util as core_util  # noqa: E402
 from core.platform import current as platform  # noqa: E402
@@ -803,6 +804,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, documents())
             if u.path.startswith("/docs/"):
                 return self._send_doc(urllib.parse.unquote(u.path[len("/docs/"):]))
+            if u.path == "/api/assistants":
+                return self._send(200, {"online": core_util.online(), "assistants": core_assistants.state()})
             if u.path == "/api/jobs":
                 return self._send(200, [j.summary() for j in reversed(JOBS)])
             m = re.match(r"^/api/jobs/([0-9a-f]{8})$", u.path)
@@ -868,6 +871,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 j, new = start_job("software", f"{title} software: {', '.join(ids) if len(ids) < 4 else str(len(ids)) + ' bundles'}",
                                    [sys.executable, MANAGE, cmd, *ids])
                 return self._send(200 if new else 409, {"job": j.id, "error": None if new else "Another software task is running"})
+            if path == "/api/assistants/open":
+                if body.get("id") not in core_assistants.ASSISTANTS:
+                    return self._send(400, {"error": "Unknown assistant"})
+                core_assistants.open_window(body["id"])
+                return self._send(200, {"ok": True})
             if path == "/api/drives/copy":
                 mount = body.get("mount", "")
                 if mount not in {v["mount"] for v in platform().external_volumes()}:

@@ -122,7 +122,7 @@ See [Compose acceptance](TESTING.md#docker-compose-acceptance) for isolation tes
 
 ## Get started
 ```bash
-git clone https://github.com/martaaay/CatastropheLLMAndLibraryPackager.git LocalLLM
+git clone https://github.com/martaaay/Bunkr.git LocalLLM
 cd LocalLLM
 bash panel.sh        # opens the control panel; then Setup > Run full setup
 # or, all in the terminal:   bash install.sh        (add --no-library to skip the big library download)
@@ -298,6 +298,22 @@ Neither release offers picotool or FreeCAD in main + universe. The Arduino CLI
 bundle includes avrdude, dfu-util, stlink-tools and openocd from APT, **not picotool**.
 The CAD bundle includes OpenSCAD and LibreCAD, **not FreeCAD**. PostgreSQL extensions
 use version 16 on Noble and 18 on Resolute.
+
+## Online AI help during setup
+While you still have internet, Claude, ChatGPT (Codex), Gemini (Google's Antigravity CLI) or Grok (Grok Build) can help set
+up a computer, for example after booting a new PC from the drive. Control panel > **Setup** > *Online AI help*, or:
+
+```bash
+bash core/run.sh assistant            # list them
+bash core/run.sh assistant claude     # or openai, gemini, grok: installs it if needed, then starts it
+```
+
+Nothing is installed until you choose one. Each comes from its maker's own installer and needs your own account.
+`AGENTS.md` tells them how this project works. They stop working without internet.
+
+**They are not sandboxed.** They can read your files and run commands as you, and on a boot drive that includes `sudo`
+without a password. Keep their approval prompts on. Sign-ins are stored in your home folder; on a boot drive that means
+on the drive, so sign out before you lend it to someone.
 
 ## LocalLLM drive (carry it, install from it, or boot a PC)
 Control panel > Setup > *LocalLLM drive*:
