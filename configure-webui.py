@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -15,7 +16,10 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from core.platform import current as platform  # noqa: E402  (sandbox details differ per OS)
-from core import compose, ollama, sidebar  # noqa: E402
+from core import compose, ollama, sidebar, terminal_state  # noqa: E402
+from core.cli import component_choices  # noqa: E402
+from core.components import ComponentError  # noqa: E402
+from core.terminal_state import TERMINAL_REFUSE, TERMINAL_LAUNCH  # noqa: E402
 from core import paths as P  # noqa: E402
 WEBUI = compose.webui_url() if compose.enabled() else os.environ.get("WEBUI_URL", "http://127.0.0.1:3000")
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -187,14 +191,6 @@ def sync_documents(token):
           else f"  !! {KB_NAME}: added {ok} of {len(todo)}; re-run start.sh to retry the rest")
     return {"type": "collection", "id": kid, "name": KB_NAME}
 
-TERMINAL_LAUNCH = 'nohup "$ROOT/bin/open-terminal" run'
-TERMINAL_REFUSE = """#!/bin/sh
-# LocalLLM: the sandbox self-test failed, so the AI terminal is disabled. Run start.sh after fixing it.
-echo "LocalLLM: AI terminal disabled because its sandbox check failed (see logs/configure.log)" >&2
-exit 1
-"""
-
-
 def allowed_folders():
     out = []
     try:
@@ -227,7 +223,292 @@ def sync_folder_links(workspace):
     return wanted
 
 
-def ensure_terminal(token):
+MACHINES = "/api/v1/configs/machines"
+
+
+def machine_rows(token):
+    code, data = req("GET", MACHINES, token=token)
+    if code != 200 or not isinstance(data, dict) or not isinstance(data.get("MACHINE_CONNECTIONS"), list):
+        raise ComponentError("Cannot read WebUI machine configuration")
+    return data["MACHINE_CONNECTIONS"]
+
+
+def verify_sandbox_files(root, expected):
+    profile = root / platform().terminal_profile_name
+    terminal_state.check_file(profile)
+    if (not expected or profile.read_bytes() != expected
+            or terminal_state.launcher(root, P.WORKSPACE) == TERMINAL_REFUSE):
+        raise ComponentError("Sandbox profile or launcher changed")
+
+
+def update_machine(token, rows, mid, enabled, expected_profile=None):
+    # WebUI replaces the list, excludes policy/lifecycle and fills missing model fields.
+    defaults = dict(id="", name="", enabled=True, path="/openapi.json", key="",
+                    auth_type="bearer", forward_cookies=False, config=None, server_type=None)
+    for row in rows:
+        if (not isinstance(row, dict) or "policy" in row or "lifecycle" in row
+                or not isinstance(row.get("url"), str)
+                or (row.get("id") != mid and not defaults.keys() <= row.keys())
+                or any(type(row.get(k, v)) is not type(v) for k, v in defaults.items() if v is not None)
+                or not isinstance(row.get("config"), (dict, type(None)))
+                or not isinstance(row.get("server_type"), (str, type(None)))):
+            raise ComponentError("Cannot safely round-trip all WebUI machine settings")
+
+    def same(left, right):
+        # Python equality conflates JSON booleans and numbers.
+        return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+    desired = [row | {"enabled": enabled} if row["id"] == mid else row for row in rows]
+    if not same(machine_rows(token), rows):
+        raise ComponentError("WebUI machine settings changed; retry")
+    if enabled:
+        verify_sandbox_files(terminal_state.machine_root(mid), expected_profile)
+        # Preserve retry permission through preflight conflicts, but not across
+        # an ambiguous POST that may have succeeded before an admin disabled it.
+        terminal_state.remember(mid, False)
+
+    def matches(expected, observed):
+        if expected["id"] == mid and isinstance(observed, dict):
+            expected = {k: v for k, v in defaults.items() if k in observed} | expected
+        return same(expected, observed)
+
+    def submit():
+        code, _ = req("POST", MACHINES, {"MACHINE_CONNECTIONS": desired}, token=token)
+        actual = machine_rows(token) if code == 200 else []
+        if len(actual) != len(desired):
+            raise ComponentError("Could not verify updated machine settings")
+        for expected, observed in zip(desired, actual):
+            if not matches(expected, observed):
+                raise ComponentError("Could not verify updated machine settings")
+        return actual
+
+    root = terminal_state.machine_root(mid)
+    if not enabled:
+        try:
+            actual = submit()
+            terminal_state.remember(mid, True)
+            return actual
+        finally:
+            stop_and_verify_denial(token, mid, root)
+
+    try:
+        actual = submit()
+        if not same(machine_rows(token), actual):
+            raise ComponentError("Machine changed during setup")
+        verify_sandbox_files(root, expected_profile)
+        return actual
+    except (Exception, SystemExit):
+        try:
+            fresh = machine_rows(token)
+            terminal_state.machine_identity(fresh, P.WORKSPACE, mid)
+            target = next(row for row in fresh if row["id"] == mid)
+            original = next(row for row in rows if row["id"] == mid)
+            if not matches(original | {"enabled": target["enabled"]}, target):
+                raise ComponentError("Terminal identity changed")
+            if target["enabled"]:
+                update_machine(token, fresh, mid, False)
+            else:
+                terminal_denied(token, mid)
+        except (Exception, SystemExit):
+            print("  !! AI terminal rollback unverified; check WebUI Admin settings")
+        finally:
+            terminal_state.stop_owned(root)
+        raise
+
+
+def stop_and_verify_denial(token, mid, root):
+    try:
+        terminal_state.stop_owned(root)
+    finally:
+        terminal_denied(token, mid)
+
+
+def terminal_denied(token, mid):
+    # Health can start an enabled terminal, even after a failed disable request.
+    fresh = machine_rows(token)
+    terminal_state.machine_identity(fresh, P.WORKSPACE, mid)
+    if next(row["enabled"] for row in fresh if row["id"] == mid):
+        raise ComponentError("WebUI terminal is still enabled")
+    code, _ = req("GET", f"/api/v1/machines/{mid}/health", token=token)
+    if code != 404:
+        raise ComponentError("WebUI has not confirmed denial of terminal access")
+
+
+def managed_terminal(rows):
+    return any(isinstance(row, dict) and isinstance(row.get("local"), dict)
+               and row["local"].get("localllm") is True for row in rows)
+
+
+def observe_terminal(token):
+    """Read-only startup observation. Never wake a machine to check its health."""
+    try:
+        mid, _ = terminal_state.record()
+        rows = machine_rows(token)
+        if managed_terminal(rows):
+            return "pending"
+        mid = terminal_state.owned_machine(rows, P.WORKSPACE, mid)
+        if not mid:
+            return "absent"
+        if not next(row["enabled"] for row in rows if row["id"] == mid):
+            terminal_denied(token, mid)
+            return "disabled"
+        # An enabled flag alone proves neither launcher health nor sandbox success.
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        pass
+    return "unknown"
+
+
+def terminal_profile(root):
+    plat = platform()
+    profile = root / plat.terminal_profile_name
+    body = terminal_state.launcher(root, P.WORKSPACE)
+    if body == TERMINAL_REFUSE:
+        raise ComponentError("Refusal launcher cannot safely be regenerated")
+    os.makedirs(P.WORKSPACE, exist_ok=True)
+    sync_folder_links(P.WORKSPACE)
+    previous = None
+    if os.path.lexists(profile):
+        terminal_state.check_file(profile)
+        previous = profile.read_bytes()
+    with tempfile.NamedTemporaryFile() as candidate:
+        if not plat.make_sandbox_profile("terminal", candidate.name, P.WORKSPACE, str(root)):
+            raise ComponentError("Cannot build terminal sandbox profile")
+        expected = candidate.read()
+    return expected, previous
+
+
+def check_terminal_sandbox(root, expected):
+    if not expected or platform().sandbox_check("terminal", str(root), capture_output=True)[0]:
+        raise ComponentError("Sandbox profile or self-test failed")
+
+
+def install_terminal_profile(root, expected, previous):
+    profile = root / platform().terminal_profile_name
+    if previous != expected:
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = os.path.join(tmp, "sandbox.args")
+            with open(staged, "xb") as out:
+                out.write(expected)
+            os.replace(staged, profile)
+
+
+def reconcile_terminal(token: str, enabled: bool) -> bool:
+    try:
+        recorded, disabled = terminal_state.record()
+        rows = machine_rows(token)
+        if managed_terminal(rows):
+            raise ComponentError("Managed machine requires WebUI verification")
+        mid = terminal_state.owned_machine(rows, P.WORKSPACE, recorded)
+        if not mid:
+            if enabled:
+                raise ComponentError("No verified installation; automatic installation unavailable")
+            return True
+        root = terminal_state.machine_root(mid)
+        active = next(row["enabled"] for row in rows if row["id"] == mid)
+        if enabled and not active and not disabled:
+            raise ComponentError("Machine disabled independently; check WebUI Admin settings")
+
+        if active and enabled:
+            try:
+                expected, previous = terminal_profile(root)
+                if previous == expected:
+                    check_terminal_sandbox(root, expected)
+                    verify_sandbox_files(root, expected)
+            except (Exception, SystemExit):
+                update_machine(token, rows, mid, False)
+                raise
+            if previous == expected:
+                if machine_rows(token) != rows:
+                    raise ComponentError("Machine changed during setup")
+                if not recorded or disabled:
+                    terminal_state.remember(mid, False)
+                return True
+
+        if active:
+            rows = update_machine(token, rows, mid, False)
+        else:
+            stop_and_verify_denial(token, mid, root)
+            if not recorded:
+                terminal_state.remember(mid, False)
+        if not enabled:
+            if machine_rows(token) != rows:
+                raise ComponentError("Machine settings changed during disable")
+            return True
+
+        if not active:
+            expected, previous = terminal_profile(root)
+        check_terminal_sandbox(root, expected)
+        install_terminal_profile(root, expected, previous)
+        update_machine(token, rows, mid, True, expected)
+        print("  ✓ AI terminal sandbox and machine configuration verified")
+        return True
+    except ComponentError as error:
+        print(f"  !! AI terminal pending: {error}")
+    except (Exception, SystemExit):
+        print("  !! AI terminal pending: cannot verify machine API, local files or sandbox")
+    return False
+
+
+def terminal_request(token, system, in_compose, online=False):
+    if in_compose or not system.startswith("linux") or not token:
+        return None
+    endpoint = "/api/v1/localllm/terminal" + ("?online=true" if online else "")
+    return urllib.request.Request(WEBUI + endpoint, method="POST",
+                                  headers={"Authorization": f"Bearer {token}"})
+
+
+def terminal_outcome(enabled, code, data):
+    # Older WebUI versions can still disable an owned legacy machine.
+    if not enabled and code in (404, 405):
+        return "legacy"
+    if code == 200 and isinstance(data, dict):
+        state = data.get("state")
+        if state == "legacy":
+            return "legacy"
+        if enabled and state == "ready":
+            return "verified sandbox"
+        if not enabled and state == "off":
+            return "disabled"
+    return "pending"
+
+
+def configure_terminal(token, enabled):
+    request = terminal_request(token, sys.platform, compose.enabled(), os.environ.get("LOCALLLM_ONLINE") == "1")
+    if request is None:
+        return
+    # Installation blocks the response. Never forward this authenticated POST.
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+        with opener.open(request, timeout=1800) as response:
+            result = terminal_outcome(enabled, response.status, json.load(response))
+    except urllib.error.HTTPError as error:
+        with error:
+            result = terminal_outcome(enabled, error.code, None)
+    except Exception:
+        result = "pending"
+    finish_terminal(token, enabled, result)
+
+
+def finish_terminal(token, enabled, result):
+    if result == "legacy":
+        verified = reconcile_terminal(token, enabled)
+        result = "verified sandbox" if enabled and verified else observe_terminal(token)
+    if result == "pending":
+        print("  !! AI terminal pending: WebUI could not verify the requested state")
+    # Only fixed outcomes and the requested switch belong in the panel's snapshot.
+    choice = "on" if enabled else "off"
+    try:
+        os.makedirs(P.LOGS, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=P.LOGS) as tmp:
+            candidate = os.path.join(tmp, "terminal-check")
+            with open(candidate, "w", encoding="ascii") as out:
+                out.write(f"{choice}:{result}")
+            os.replace(candidate, os.path.join(P.LOGS, "terminal-check"))
+    except OSError:
+        print("  !! Cannot save AI terminal check for the panel")
+
+
+def ensure_desktop_terminal(token):
     """Sets up Open WebUI's "Local" machine (Open Terminal) so it runs inside the sandbox in workspace/.
     Installs it the first time (needs internet). Every start: re-applies the sandbox wrapper, locks
     the launcher so Open WebUI can't silently rewrite it, and disables the terminal if the sandbox
@@ -391,6 +672,14 @@ def assistant_ready(name):
 
 
 def main(candidate=None, pull=False):
+    if not compose.enabled() and sys.platform.startswith("linux"):
+        try:
+            os.unlink(os.path.join(P.LOGS, "terminal-check"))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print("  !! Cannot clear previous AI terminal check")
+    choices = None if compose.enabled() else component_choices()
     try:
         if compose.enabled():
             main_model = compose.validate_model(candidate) if candidate is not None else compose.selected_model()
@@ -436,6 +725,9 @@ def main(candidate=None, pull=False):
             # Recheck routing and obtain a fresh session after a long transfer.
             return main(candidate)
         install_sidebar_link()
+
+    if not compose.enabled() and sys.platform.startswith("linux"):
+        configure_terminal(token, choices["terminal"])
 
     # 1. Library tool
     content = library_tool_source()
@@ -512,12 +804,11 @@ def main(candidate=None, pull=False):
     if main_model and code != 200:
         return 1
 
-    # AI terminal (Open Terminal) inside the sandbox
-    try:
-        if not compose.enabled():
-            ensure_terminal(token)
-    except Exception as e:  # never leave start.sh half-done; report and carry on
-        print(f"  !! AI terminal setup error: {e}")
+    if not compose.enabled() and not sys.platform.startswith("linux"):
+        try:
+            ensure_desktop_terminal(token)
+        except Exception:
+            print("  !! AI terminal setup error")
 
     # 3. Turn off the "Follow up" suggested questions under each answer
     code, sm = req("GET", "/api/v1/system_model/config", token=token)

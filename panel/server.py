@@ -32,6 +32,8 @@ TOKEN = secrets.token_urlsafe(24)
 KIWIX = "https://download.kiwix.org/zim"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 sys.path.insert(0, HERE)
+from core import components  # noqa: E402
+from core import model_plan  # noqa: E402
 from core import coding as core_coding  # noqa: E402  (shared logic with the scripts)
 from core import library as core_library  # noqa: E402
 from core import util as core_util  # noqa: E402
@@ -56,6 +58,7 @@ else:
 if ENV.get("LOCALLLM_STATE"):
     ENV["LOCALLLM_STATE"] = core_paths.STATE  # Jobs run from HERE, not the panel's launch directory.
 PATH = ENV["PATH"]
+COMPONENTS = sys.platform.startswith("linux") and not compose.enabled()
 
 
 os.makedirs(LOGS, exist_ok=True)
@@ -186,6 +189,8 @@ def start_job(key, title, argv, env=None, rerun=False):
     """rerun=True: if the same task is already running, run it once more when it finishes
     (used when settings change mid-run, so the newest settings are always applied)."""
     with JOBS_LOCK:
+        if key == "coding":
+            require_coding()
         for j in JOBS:
             if j.key == key and j.status in ("running", "stopping"):
                 if rerun:
@@ -193,7 +198,7 @@ def start_job(key, title, argv, env=None, rerun=False):
                 return j, False
         j = Job(key, title, argv, env)
         JOBS.append(j)
-        del JOBS[:-30]
+        JOBS[:] = [j for j in JOBS[:-30] if j.status in ("running", "stopping")] + JOBS[-30:]
     threading.Thread(target=j.run, daemon=True).start()
     return j, True
 
@@ -376,7 +381,10 @@ def folders_state():
 
 def open_coding_agent(path):
     """Opens a terminal window running the sandboxed coding agent on this folder."""
-    platform().open_terminal([f"exec bash {shq(os.path.join(HERE, 'code.sh'))} {shq(path)}"], title="Coding agent")
+    lines = [f"exec bash {shq(os.path.join(HERE, 'code.sh'))} {shq(path)}"]
+    if COMPONENTS:
+        lines.insert(0, f"export LOCALLLM_STATE={shq(core_paths.STATE)}")
+    platform().open_terminal(lines, title="Coding agent")
 
 
 def shq(s):
@@ -503,15 +511,89 @@ def set_sharing(on):
 
 
 # ---------------------------------------------------------------- status
+def require_coding():
+    if COMPONENTS and not components.load()["coding"]:
+        raise components.ComponentError("Coding is disabled. Enable it in Setup first.")
+
+
+def terminal_observation(requested):
+    # Match complete records only; never display log text or contact WebUI here.
+    path = os.path.join(core_paths.LOGS, "terminal-check")
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return "unknown"
+        with open(path, "rb") as record:
+            raw = record.read(64)
+    except OSError:
+        return "unknown"
+    outcomes = {
+        b"off:pending": "pending",
+        b"on:pending": "pending",
+        b"off:absent": "absent",
+        b"off:disabled": "disabled",
+        b"on:absent": "absent (pending)",
+        b"on:disabled": "disabled (pending)",
+        b"on:verified sandbox": "verified sandbox",
+    }
+    if raw not in outcomes:
+        return "unknown"
+    changed = requested != raw.startswith(b"on:")
+    return outcomes[raw] + " at last recorded check" + ("; choice now different" if changed else "")
+
+
+def component_state():
+    from core.platform.linux import AUTOSTART
+
+    choices = components.load()
+    actions = {
+        "coding": ("Run Apps and AI models for sandbox prerequisites, then coding setup. "
+                   "External Ollama must provide the configured coder model." if choices["coding"] else
+                   "Setup and launches blocked."),
+        "terminal": (("If bubblewrap is missing, run Apps and AI models first. " if choices["terminal"] else "")
+                     + "Run Start services and check Activity for the result."),
+        "desktop": ("Run setup, then sign in again to check tray autostart." if choices["desktop"] else
+                    "Restart to skip automatic launch. Existing autostart entries are kept."),
+    }
+    if choices["desktop"] and core_paths.STATE != core_paths.ROOT:
+        actions["desktop"] = ("Saved choices in custom LOCALLLM_STATE skip launcher and autostart "
+                              "registration. Run panel.sh manually from the same shell.")
+    coding = "blocked"
+    if choices["coding"]:
+        coding = "OpenCode executable found" if which("opencode") else "OpenCode executable not found"
+    observed = {
+        "coding": coding,
+        "desktop": "autostart file present" if os.path.isfile(AUTOSTART) else "autostart file absent",
+        "terminal": terminal_observation(choices["terminal"]),
+    }
+    return {key: {"requested": value, "observed": observed[key], "next_action": actions[key]}
+            for key, value in choices.items()}
+
+
+def save_components(body):
+    try:
+        choices = components.validate(body)
+        if choices.keys() != body.keys():
+            raise components.ComponentError("Provide coding, terminal and desktop together.")
+    except components.ComponentError as exc:
+        return 400, {"error": str(exc)}
+    with JOBS_LOCK:
+        if any(j.status in ("running", "stopping") for j in JOBS):
+            return 409, {"error": "Wait for active tasks to finish before saving."}
+        components.save(choices)
+        return 200, component_state()
+
+
 def status():
     terminals = []
-    for start in glob.glob(os.path.join(HOME, ".open-webui", "*", "start.sh")):
+    launchers = [] if COMPONENTS else glob.glob(os.path.join(HOME, ".open-webui", "*", "start.sh"))
+    for start in launchers:
         try:
             body = open(start).read()
         except Exception:
             continue
         terminals.append("disabled" if "AI terminal disabled" in body else
                          "sandboxed" if ("sandbox-exec" in body or "bwrap" in body) else "unsandboxed")
+    terminal = terminals[0] if len(set(terminals)) == 1 else ("mixed" if terminals else "none")
     sandbox = None
     try:
         tail = open(os.path.join(LOGS, "configure.log")).read()[-6000:]
@@ -540,7 +622,7 @@ def status():
         "library_bytes": sum(os.path.getsize(z) for z in zims),
         "chat_running": http_ok("http://127.0.0.1:3000/health"),
         "opencode": bool(which("opencode")),
-        "terminal": terminals[0] if len(set(terminals)) == 1 else ("mixed" if terminals else "none"),
+        "terminal": "unknown" if COMPONENTS else terminal,
         "terminals": terminals,
         "sandbox": sandbox,
         "documents": len(docs),
@@ -560,6 +642,39 @@ def models():
     names = {m["name"] for m in inst}
     rec = [dict(m, installed=(m["name"] in names or m["name"] + ":latest" in names)) for m in core_hardware.recommended()]
     return {"external": bool(ollama.external_model()), "ollama_running": bool(tags), "installed": inst, "recommended": rec}
+
+
+def model_choices():
+    """The Models tab's picker: what fits this computer, and the saved set of other computers."""
+    from core import card as core_card
+    hw = core_hardware.detect()
+    roles = [r for r in model_plan.ROLES if r in core_hardware.plan(hw)["roles"]]
+    probe = core_card.ollama_models_dir()
+    while not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    return {
+        "this": dict(model_plan.describe(hw, roles), current={r: t for r, t in core_hardware.chosen().items() if r in roles}),
+        "computers": [dict(model_plan.describe(model_plan.computer(cid)), id=cid, label=name) for cid, name in model_plan.PRESETS],
+        "saved": {cid: dict(model_plan.describe(model_plan.computer(cid)), id=cid, label=model_plan.label(cid), pick=pick)
+                  for cid, pick in model_plan.load().items()},
+        "always": [{"name": t[0], "gb": core_hardware.APPROX_GB[t[0]]} for t in core_hardware.ALWAYS.values()],
+        "disk_free": shutil.disk_usage(probe).free,
+    }
+
+
+def apply_model_choice(body):
+    """Saves the set of computers, then downloads in the background. this: null leaves this computer alone."""
+    this = body.get("this")
+    args = ["--drive-only"]
+    if this is not None:
+        hw = core_hardware.detect()
+        roles = [r for r in model_plan.ROLES if r in core_hardware.plan(hw)["roles"]]
+        args = [a for role, tag in model_plan.check_pick(hw, this, roles).items() for a in (f"--{role}", tag)]
+    computers = model_plan.save(body.get("computers"))
+    if this is None and not computers:
+        return 200, {"job": None}
+    j, new = start_job("models", "Download the chosen models", core("models", "get", *args))
+    return (200 if new else 409), {"job": j.id, "error": None if new else "Saved, but a model download is already running. Try again when it finishes."}
 
 
 DOCS_DIR = core_paths.DOCS
@@ -774,6 +889,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 template = "compose.html" if compose.enabled() else "index.html"
                 with open(os.path.join(PANEL, template)) as f:
                     html = f.read().replace("__TOKEN__", TOKEN)
+                html = html.replace("__COMPONENTS__", json.dumps(COMPONENTS))
                 return self._send(200, html, "text/html")
             if u.path == "/api/ping":
                 return self._send(200, {"ok": True})
@@ -783,12 +899,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if u.path == "/api/library":
                     return self._send(200, deployment_library())
                 return self._send(403, {"error": "Unsupported in Compose"})
+            if COMPONENTS and u.path == "/api/components":
+                if not secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN):
+                    return self._send(403, {"error": "bad token"})
+                return self._send(200, component_state())
             if u.path == "/api/status":
                 return self._send(200, status())
             if u.path == "/api/library":
                 return self._send(200, library_state(refresh="refresh" in q))
             if u.path == "/api/models":
                 return self._send(200, models())
+            if u.path == "/api/models/choices":
+                return self._send(200, model_choices())
+            if u.path == "/api/models/computer":
+                cid = urllib.parse.parse_qs(u.query).get("id", [""])[0]
+                hw = model_plan.computer(cid)
+                return self._send(200, dict(model_plan.describe(hw), id=cid, label=model_plan.label(cid)))
             if u.path == "/api/card":
                 return self._send(200, card_state())
             if u.path == "/api/software":
@@ -830,13 +956,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", "0") or 0)
             if compose.enabled() and not 0 <= n <= 65536:
                 return self._send(400, {"error": "Invalid body size"})
-            body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            if COMPONENTS and self.path == "/api/components":
+                if not 0 < n <= 4096:
+                    return self._send(400, {"error": "Invalid component selection size"})
+                body = json.loads(self.rfile.read(n), object_pairs_hook=components._unique_keys)
+            else:
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         except Exception:
             return self._send(400, {"error": "bad json"})
         path = self.path
         try:
             if compose.enabled():
                 return self._send(*deployment_action(path, body))
+            if COMPONENTS and path == "/api/components":
+                return self._send(*save_components(body))
             if path == "/api/run":
                 a = ACTIONS.get(body.get("action"))
                 if not a:
@@ -919,13 +1052,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 j, _ = start_job("start", "Apply folder access", core("start"), rerun=True)
                 return self._send(200, {"job": j.id})
             if path == "/api/folders/code":
-                target = body.get("path") or WORKSPACE
-                if target != WORKSPACE and target not in read_folders():
-                    return self._send(400, {"error": "Add the folder first"})
-                open_coding_agent(target)
+                with JOBS_LOCK:
+                    require_coding()
+                    target = body.get("path") or WORKSPACE
+                    if target != WORKSPACE and target not in read_folders():
+                        return self._send(400, {"error": "Add the folder first"})
+                    open_coding_agent(target)
                 return self._send(200, {"ok": True})
-            if path in ("/api/models/pull", "/api/models/remove") and ollama.external_model():
+            if path in ("/api/models/pull", "/api/models/remove", "/api/models/choose") and ollama.external_model():
                 return self._send(403, {"error": "Models are read-only with external Ollama."})
+            if path == "/api/models/choose":
+                return self._send(*apply_model_choice(body))
             if path == "/api/models/pull":
                 name = body.get("name", "")
                 if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", name):
@@ -945,6 +1082,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         j.stop()
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "not found"})
+        except model_plan.PlanError as exc:
+            return self._send(400, {"error": str(exc)})
+        except components.ComponentError as exc:
+            return self._send(403, {"error": str(exc)})
         except Exception as e:
             return self._send(500, {"error": str(e)})
 

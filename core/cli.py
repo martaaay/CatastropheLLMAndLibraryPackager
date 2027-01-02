@@ -2,7 +2,21 @@
 import argparse
 import sys
 
+from . import components
 from .ollama import ExternalError
+
+
+def component_choices(command=None):
+    """Check policy before bootstrap, installation or launch; recovery commands stay available."""
+    if not sys.platform.startswith("linux") or command in ("stop", "status"):
+        return components.validate({})
+    choices = components.load()
+    if command in ("code", "open-code", "coding-setup") and not choices["coding"]:
+        raise components.ComponentError(
+            "Coding is disabled. Enable coding in components.json, run bash setup.sh --skip-coding "
+            "for sandbox prerequisites, then bash setup-coding.sh. External Ollama must provide the configured coder model.")
+    return choices
+
 
 USAGE = """commands:
   install [--no-library]     set up everything (apps, models, documents, coding, library in background)
@@ -18,6 +32,9 @@ USAGE = """commands:
   sandbox-check [MODE] [ROOT]
   schedule on|off|status     automatic monthly updates
   full-setup                 everything in the foreground (the control panel's "Run full setup")
+  models [ID]                models that fit this computer, or another one (nvidia-12, mac-32, cpu-16)
+  models get [--main TAG] [--coder TAG] [--drive-only]   download and use them; also those for "support"
+  models support [ID...]     the computers a drive should work on (none: back to the default)
   share [OUT.zip]            clean copy for a friend
   terminal                   open a terminal set up for offline installs
   make-card --image IMG [--disk ID] [--data library,documents,software,models] [--models card|chosen|all|none] [--data-gb N]
@@ -45,6 +62,7 @@ def main(argv=None):
         return rest[rest.index(flag) + 1] if flag in rest and rest.index(flag) + 1 < len(rest) else None
 
     try:
+        component_choices(cmd)
         if cmd == "install":
             from .setup import install
             return install(no_library=has("--no-library"))
@@ -95,6 +113,9 @@ def main(argv=None):
                 return 0
             print("on" if p.monthly_scheduled() else "off")
             return 0
+        if cmd == "models":
+            from .model_plan import cli as models_cli
+            return models_cli(rest)
         if cmd == "share":
             from .share import make_share
             return make_share(rest[0] if rest else None)
@@ -147,7 +168,7 @@ def main(argv=None):
         if cmd == "terminal":
             from .terminal import open_offline_terminal
             return open_offline_terminal()
-    except ExternalError as e:
+    except (ExternalError, components.ComponentError) as e:
         print(f"!! {e}")
         return 1
     except KeyboardInterrupt:

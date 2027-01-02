@@ -60,6 +60,8 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .pill.bad{background:var(--bad-soft);color:var(--bad)} .pill.info{background:var(--info-soft);color:var(--info)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;position:sticky;top:10px;z-index:5;box-shadow:var(--shadow)}
 .toolbar .grow{flex:1}
+#picker select,#picker input[type=number]{font:inherit;font-size:13px;color:inherit;border:1px solid var(--line);border-radius:8px;padding:4px 8px;background:var(--bg);max-width:100%}
+#picker .toolbar{margin-top:12px}
 .toolbar input[type=search]{all:unset;border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:200px;background:var(--bg)}
 .meter{height:6px;background:var(--bg);border-radius:99px;overflow:hidden;width:160px;border:1px solid var(--line)}
 .meter i{display:block;height:100%;background:var(--accent)}
@@ -155,8 +157,16 @@ dialog .act{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
     <section id="tab-setup" class="hidden">
       <h1>Setup</h1>
       <p class="lede">Run these once while online. Every step is safe to re-run; finished parts are skipped quickly.</p>
+      <div class="card hidden" id="components">
+        <h3>Optional components</h3>
+        <p>Saving changes future runs. It does not install or remove software or stop active sessions.</p>
+        <div id="choices"></div>
+        <p>The AI terminal is on by default. On compatible native Ubuntu installations, chat startup sets it up automatically when selected, only after the sandbox check passes. If the check fails, setup skips the terminal rather than running it without a sandbox. Docker does not install it. The offline install shell is separate.</p>
+        <button class="btn" id="save-choices" disabled onclick="saveChoices()">Save choices</button>
+        <span id="choice-result" role="status"></span>
+      </div>
       <div class="note" id="setup-note">Setting up from scratch? <b>Run full setup</b> does steps 1–4 in order (it can take hours, mostly the library).</div>
-      <div style="margin:0 0 14px"><button class="btn primary" onclick="confirmRun('everything','Run full setup?','Installs apps and models, downloads documents, sets up offline coding and the sandbox, then downloads your selected library collections. Needs internet; can take hours.')">Run full setup</button></div>
+      <div style="margin:0 0 14px"><button class="btn primary" onclick="confirmRun('everything','Run full setup?','Installs apps and models, downloads documents, '+(hasChoices?'runs coding setup if enabled and checks the sandbox before attempting AI terminal setup on compatible native Ubuntu installations if selected':'sets up offline coding and the sandbox')+', then downloads your selected library collections. Needs internet; can take hours.')">Run full setup</button></div>
       <div class="steps" id="steps"></div>
 
       <h2 style="margin-top:28px">LocalLLM drive (SSD, micro SD or USB)</h2>
@@ -215,8 +225,23 @@ dialog .act{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
     <!-- MODELS -->
     <section id="tab-models" class="hidden">
       <h1>Models</h1>
-      <p class="lede">AI models run by Ollama on this Mac's GPU.</p>
-      <h2>Recommended</h2>
+      <p class="lede">The AI models Ollama runs on this computer, and the ones a drive should carry for other computers.</p>
+      <div id="picker">
+        <h2>Choose models</h2>
+        <p class="lede">Tick the computers you want to support. Each one lists models that should fit its memory. Nothing downloads until you press the button.</p>
+        <div class="rows" id="pickrows"></div>
+        <div class="toolbar" style="position:static">
+          <select id="addcomputer" aria-label="Add another computer" onchange="addComputer(this.value)"></select>
+          <span id="customcomputer" class="hidden">
+            <select id="customkind" aria-label="Kind of computer"><option value="nvidia">NVIDIA card, memory on the card</option><option value="mac">Mac, total memory</option><option value="cpu">No NVIDIA card, total RAM</option></select>
+            <input type="number" id="customgb" min="4" max="512" value="16" style="width:80px" aria-label="Memory in GB"> GB
+            <button class="btn" onclick="addCustom()">Add</button>
+          </span>
+        </div>
+        <div class="note" id="picksum" role="status"></div>
+        <div style="margin:10px 0 0"><button class="btn primary" id="pickgo" onclick="applyModels()">Download and use</button></div>
+      </div>
+      <h2>In use on this computer</h2>
       <div class="rows" id="recmodels"></div>
       <h2>Installed</h2>
       <div class="rows" id="instmodels"></div>
@@ -233,7 +258,7 @@ dialog .act{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
       <p class="lede">The AI terminal in the chat and the coding agent can only see <b>workspace/</b> and the folders you add here. Everything else on this Mac stays hidden from them.</p>
       <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn primary" onclick="addFolder()">Add folder…</button>
-        <button class="btn" onclick="codeIn('')">Code in workspace</button>
+        <button class="btn code-action" onclick="codeIn('')">Code in workspace</button>
         <button class="btn" onclick="run('open_workspace')">Open workspace folder</button>
       </div>
       <div class="rows" id="folders"></div>
@@ -283,7 +308,7 @@ const drawer = $("#drawer"), dlg = $("#dlg");
 let ST = {}, LIB = null, curJob = null, logSince = 0, drawSince = 0, libFilter = "";
 
 async function api(path, body){
-  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-Token":TOKEN}, body:JSON.stringify(body)});
+  const r = await fetch(path, body === undefined ? (path === "/api/components" ? {headers:{"X-Token":TOKEN}} : {}) : {method:"POST", headers:{"Content-Type":"application/json","X-Token":TOKEN}, body:JSON.stringify(body)});
   const j = await r.json().catch(()=>({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -338,17 +363,80 @@ async function pollLog(){
     const stop = $("#logstop"); stop.classList.toggle("hidden", j.status !== "running"); stop.onclick = () => api(`/api/jobs/${id}/stop`, {});
     if (j.lines.length){ const el = $("#log"); el.textContent += j.lines.join("\n") + "\n"; el.scrollTop = el.scrollHeight; }
     logSince = j.next;
-    if (j.status === "running" || j.status === "stopping") setTimeout(pollLog, 1000); else loadJobs();
+    if (j.status === "running" || j.status === "stopping") setTimeout(pollLog, 1000); else { loadJobs(); loadStatus(); }
   } catch(e){ setTimeout(pollLog, 2000); }
 }
 
 // ---------- status / overview / setup
+const hasChoices = "__COMPONENTS__" === "true";
+if (hasChoices) {
+  $("#tab-folders .lede").textContent = "The coding agent can use workspace/ and the folders you add here. The built-in Ubuntu AI terminal uses workspace/ only. Older terminal installations may also see added folders. Only add folders you trust the AI to modify.";
+}
+const labels = {coding:"Coding agent", terminal:"AI terminal in chat", desktop:"Desktop launchers, tray and automatic browser"};
+let choices = {};
+function codingAllowed(){ return !hasChoices || choices.coding?.requested === true; }
+function choiceStatus(key){
+  const c = choices[key];
+  return c ? `Requested: ${c.requested?"on":"off"} · Observed: ${esc(c.observed)}. ${esc(c.next_action)}` : "Status unavailable";
+}
+function updateCodingButtons(){
+  document.querySelectorAll(".code-action").forEach(b => b.disabled = !codingAllowed() || b.hasAttribute("data-missing"));
+}
+let choiceRequest = 0, savingChoices = false;
+async function loadChoices(body){
+  if (savingChoices) return;
+  const request = ++choiceRequest;
+  const result = $("#choice-result");
+  if (body){
+    savingChoices = true;
+    $("#save-choices").disabled = true;
+    result.textContent = "";
+  }
+  try {
+    const data = await api("/api/components", body);
+    if (request !== choiceRequest) return;
+    if (body) result.textContent = "Preferences saved. Check the next steps above.";
+    else if (!choices.coding) result.textContent = "";
+    choices = data;
+  } catch(e){
+    if (request !== choiceRequest) return;
+    result.textContent = e.message;
+    if (body){
+      savingChoices = false;
+      $("#save-choices").disabled = false;
+      return;
+    }
+    choices = {};
+  }
+  savingChoices = false;
+  for (const key of Object.keys(labels)){
+    const input = $("#choice-"+key);
+    // Keep edits made since the last read, including edits during a save.
+    if (choices[key]){
+      if (input.checked === (body ? body[key] : input.defaultChecked)) input.checked = choices[key].requested;
+      input.defaultChecked = choices[key].requested;
+    }
+    input.disabled = !choices[key];
+    $("#status-"+key).innerHTML = choiceStatus(key);
+  }
+  $("#save-choices").disabled = !choices.coding;
+  if (ST.models) renderStatus();
+  updateCodingButtons();
+}
+function saveChoices(){
+  const body = Object.fromEntries(Object.keys(labels).map(k => [k, $("#choice-"+k).checked]));
+  loadChoices(body);
+}
 function card(title, ok, value, actions=""){
   const cls = ok === true ? "ok" : ok === false ? "bad" : ok === "warn" ? "warn" : "";
   return `<div class="card"><h3><span class="dot ${cls}"></span>${title}</h3><div class="v">${value}</div>${actions?`<div class="act">${actions}</div>`:""}</div>`;
 }
 async function loadStatus(){
+  if (hasChoices) loadChoices();
   try { ST = await api("/api/status"); } catch(e){ return; }
+  renderStatus();
+}
+function renderStatus(){
   $("#netdot").className = "dot " + (ST.online ? "ok" : "warn");
   $("#nettext").textContent = ST.online ? "Online" : "Offline";
   $("#busy").classList.toggle("hidden", !ST.jobs.length);
@@ -357,8 +445,10 @@ async function loadStatus(){
     card("Chat", ST.chat_running, ST.chat_running ? "Running at localhost:3000" : "Stopped", ST.chat_running ? `<a class="btn sm" href="http://localhost:3000" target="_blank">Open</a>` : `<button class="btn sm" onclick="run('start')">Start</button>`),
     card("Library", ST.library_running ? true : (ST.library_count ? false : null), `${ST.library_count} collections · ${fmt(ST.library_bytes)}${ST.library_running ? "" : " · server stopped"}`, `<button class="btn sm" onclick="showTab('library')">Manage</button>`),
     card("AI engine (Ollama)", ST.ollama_running ? true : (ST.ollama_app ? false : null), ST.ollama_running ? `${ST.models.installed}/${ST.models.recommended} recommended models` : (ST.ollama_app ? "Installed, not running" : "Not installed"), `<button class="btn sm" onclick="showTab('models')">Models</button>`),
-    card("AI terminal", term[0], term[1]),
-    card("Coding agent", ST.opencode ? true : null, ST.opencode ? "OpenCode ready — run <code>bash code.sh</code>" : "Not installed (Setup step 3)"),
+    ...(hasChoices ? Object.keys(labels).map(k => card(labels[k], null, choiceStatus(k))) : [
+      card("AI terminal", term[0], term[1]),
+      card("Coding agent", ST.opencode ? true : null, ST.opencode ? "OpenCode ready — run <code>bash code.sh</code>" : "Not installed (Setup step 3)"),
+    ]),
     card("Sandbox", ST.sandbox === "passed" ? true : ST.sandbox === "failed" ? false : null, ST.sandbox === "passed" ? "Self-test passed" : ST.sandbox === "failed" ? "Self-test failed — see Activity" : "Not checked yet", `<button class="btn sm" onclick="run('sandbox')">Check now</button>`),
     card("Documents", ST.documents ? true : null, `${ST.documents} file${ST.documents===1?"":"s"}`, `<button class="btn sm" onclick="showTab('documents')">View</button>`),
     card("Disk", ST.disk_free > 100*2**30 ? true : "warn", `${fmt(ST.disk_free)} free of ${fmt(ST.disk_total)}`),
@@ -367,7 +457,7 @@ async function loadStatus(){
   const steps = [
     ["setup", "Apps and AI models", "Homebrew, Ollama, Open WebUI, library server, and ~60 GB of models.", ST.brew && ST.ollama_app && ST.kiwix_serve && ST.models.installed === ST.models.recommended],
     ["documents", "Reference documents", "Where There Is No Doctor, Community Guide to Environmental Health, US Army manuals.", ST.documents > 0],
-    ["coding", "Offline coding + sandbox", "OpenCode, the chat's AI terminal, and the sandbox self-test.", ST.opencode && ST.terminal === "sandboxed"],
+    ["coding", "Offline coding + sandbox", hasChoices ? choiceStatus("coding") : "OpenCode, the chat's AI terminal, and the sandbox self-test.", ST.opencode && ST.terminal === "sandboxed"],
     ["library", "Offline library", "Pick collections in the Library tab, then download.", ST.library_count > 0],
     ["sync", "Updates", "Daily check (badges only) is on by default. Automatic monthly downloads are off unless you turn them on.", ST.settings && ST.settings.check_updates],
   ];
@@ -375,7 +465,7 @@ async function loadStatus(){
     <div><b>${t}</b><span>${d}</span></div>
     <div>${k==='library' ? `<button class="btn" onclick="showTab('library')">Choose collections</button>` :
            k==='sync' ? `<button class="btn" onclick="showTab('overview');document.getElementById('updcard').scrollIntoView({behavior:'smooth'})">Update settings</button>` :
-           `<button class="btn ${ok?'':'primary'}" onclick="run('${k}')">${ok?'Run again':'Run'}</button>`}</div></div>`).join("");
+           `<button class="btn ${ok?'':'primary'}" ${k==="coding" && !codingAllowed()?"disabled":""} onclick="run('${k}')">${ok?'Run again':'Run'}</button>`}</div></div>`).join("");
 }
 
 // ---------- library
@@ -529,7 +619,7 @@ async function loadCard(){
     row("1. Build the system image", c.os === "macos" ? "Ubuntu + NVIDIA driver + Ollama + the chat app, built in Docker (install Docker Desktop or OrbStack first). Needs internet and ~60 GB free; 1–3 hours on Apple Silicon." : "Ubuntu + NVIDIA driver + Ollama + the chat app. Needs internet and ~60 GB free.",
         c.image ? `<span class="pill ok">Ready</span><div class="d" style="margin-top:3px">${esc(c.image)}</div>` : `<span class="pill">Not built yet</span>`,
         `<button class="btn sm ${c.image ? "" : "primary"}" onclick="cardAct('build')">${c.image ? "Rebuild" : "Build"}</button>`) +
-    row("2. Write a boot drive", `Erases the drive, writes the system, adds a shared exFAT area with LocalLLM, your library (${fmt(c.library_bytes)}), documents, software and the models that fit RTX cards, and turns the spare space into a Linux work area for projects, the AI workspace and chats when booted. Opens a Terminal (asks for your password).`,
+    row("2. Write a boot drive", `Erases the drive, writes the system, adds a shared exFAT area with LocalLLM, your library (${fmt(c.library_bytes)}), documents, software and the models for the computers ticked in the Models tab (RTX cards by default), and turns the spare space into a Linux work area for projects, the AI workspace and chats when booted. Opens a Terminal (asks for your password).`,
         `<span class="pill">${fmt(need)}+ of data</span>`,
         `<button class="btn sm primary" ${c.image ? "" : "disabled"} onclick="cardAct('write')">Write card…</button>`) +
     row("Update a boot drive", "Copies new library collections, documents, software and models onto a plugged-in boot drive (only what changed).",
@@ -550,10 +640,65 @@ async function cardAct(which){
 }
 
 // ---------- models
+let PICK = null, INSTALLED = {};
+const roleNames = {main:"Chat", coder:"Coding"};
+async function loadPicker(){
+  if (PICK) { drawPicker(); return; }   // keep unsaved choices while the page refreshes
+  let c; try { c = await api("/api/models/choices"); } catch(e){ $("#pickrows").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const first = d => Object.fromEntries(Object.entries(d.options).map(([r, o]) => [r, o[0].name]));
+  const offered = (d, pick) => Object.fromEntries(Object.entries(d.options).map(([r, o]) => [r, o.some(x => x.name === pick[r]) ? pick[r] : o[0].name]));
+  PICK = {rows:[{id:"this", label:"This computer", on:true, ...c.this, pick:offered(c.this, c.this.current)}]
+    .concat(Object.values(c.saved).map(d => ({...d, on:true}))), presets:c.computers, always:c.always, free:c.disk_free, first};
+  drawPicker();
+}
+function pickTotals(){
+  const need = {}, on = PICK.rows.filter(r => r.on);
+  on.forEach(r => Object.entries(r.pick).forEach(([role, t]) => need[t] = r.options[role].find(o => o.name === t).gb));
+  if (on.length) PICK.always.forEach(a => need[a.name] = a.gb);
+  const todo = Object.keys(need).filter(t => !INSTALLED[t] && !INSTALLED[t + ":latest"]);
+  const sum = a => a.reduce((n, t) => n + need[t], 0) * 1e9;
+  return {count:Object.keys(need).length, total:sum(Object.keys(need)), todo:todo.length, download:sum(todo), on:on.length};
+}
+function drawPicker(){
+  $("#pickrows").innerHTML = PICK.rows.map((r, i) => `<div class="row" style="grid-template-columns:minmax(190px,1fr) 2fr 84px">
+    <label class="toggle" style="padding:0"><input type="checkbox" ${r.on ? "checked" : ""} onchange="PICK.rows[${i}].on=this.checked;drawPicker()"><div><b>${esc(r.label)}</b><span>${r.id === "this" ? esc(r.hw.gpu || "No NVIDIA card") + " · " : ""}${r.usable_gb} GB usable for AI</span></div></label>
+    <div>${Object.entries(r.options).map(([role, opts]) => { const cur = opts.find(o => o.name === r.pick[role]);
+      return `<div style="margin:2px 0 6px"><label>${roleNames[role]} <select aria-label="${roleNames[role]} model for ${esc(r.label)}" ${r.on ? "" : "disabled"} onchange="PICK.rows[${i}].pick['${role}']=this.value;drawPicker()">${opts.map(o =>
+        `<option value="${esc(o.name)}" ${o === cur ? "selected" : ""}>${esc(o.name)} · ${o.gb} GB${o.recommended ? " · recommended" : ""}</option>`).join("")}</select></label>${cur.note ? `<div class="d">${esc(cur.note)}</div>` : ""}</div>`; }).join("")}</div>
+    <div class="acts">${r.id === "this" ? "" : `<button class="btn sm" onclick="PICK.rows.splice(${i},1);drawPicker()">Remove</button>`}</div></div>`).join("");
+  const have = new Set(PICK.rows.map(r => r.id));
+  $("#addcomputer").innerHTML = `<option value="">Add another computer…</option>` + PICK.presets.filter(p => !have.has(p.id)).map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join("") + `<option value="custom">Something else…</option>`;
+  const t = pickTotals(), others = PICK.rows.some(r => r.on && r.id !== "this"), short = t.download > PICK.free;
+  $("#picksum").textContent = (t.on ? `${t.count} models, ${fmt(t.total)} in total. ${t.todo ? `${t.todo} to download: ${fmt(t.download)}` : "All downloaded already"}. ${fmt(PICK.free)} free here.` : "No computers ticked.")
+    + (short ? " That's more than fits on this computer: pick smaller models or fewer computers." : "")
+    + (others ? " A drive will carry the models for the other ticked computers, and each PC picks the ones that suit it when it starts." : " A drive carries the default models for 24 GB and 8–12 GB NVIDIA cards unless you add computers here.");
+  $("#pickgo").textContent = PICK.rows[0].on ? (t.todo ? "Download and use" : "Use these models") : (t.on ? "Download" : "Save");
+  $("#pickgo").disabled = short;
+}
+function addComputer(id){
+  $("#customcomputer").classList.toggle("hidden", id !== "custom");
+  const p = PICK.presets.find(p => p.id === id);
+  if (p){ PICK.rows.push({...p, on:true, pick:PICK.first(p)}); drawPicker(); }
+}
+async function addCustom(){
+  const id = `${$("#customkind").value}-${parseInt($("#customgb").value, 10)}`;
+  if (PICK.rows.some(r => r.id === id)) return;
+  try { const p = await api(`/api/models/computer?id=${encodeURIComponent(id)}`); PICK.rows.push({...p, on:true, pick:PICK.first(p)}); $("#customcomputer").classList.add("hidden"); drawPicker(); }
+  catch(e){ alert(e.message); }
+}
+async function applyModels(){
+  const on = PICK.rows.filter(r => r.on), me = on.find(r => r.id === "this");
+  const computers = Object.fromEntries(on.filter(r => r !== me).map(r => [r.id, r.pick]));
+  try { const r = await api("/api/models/choose", {this: me ? me.pick : null, computers}); PICK = null;
+    if (r.job) watch(r.job); loadModels(); } catch(e){ alert(e.message); }
+}
 async function loadModels(){
   const m = await api("/api/models");
   $("#addmodel").hidden = m.external;
   $("#modelname").parentElement.style.display = m.external ? "none" : "";
+  $("#picker").hidden = m.external;
+  INSTALLED = Object.fromEntries(m.installed.map(x => [x.name, 1]));
+  if (!m.external) loadPicker();
   if (m.external) {
     $("#recmodels").innerHTML = '<div class="empty">External Ollama (read-only)</div>' +
       m.recommended.map(r => `<div class="row">${esc(r.name)} — ${r.installed ? "Installed" : "Missing"}</div>`).join("");
@@ -570,7 +715,7 @@ async function loadModels(){
     <div class="acts"><button class="btn sm danger" onclick="rmModel('${esc(x.name)}')">Remove</button></div></div>`).join("") : `<div class="empty">No models yet.</div>`;
 }
 async function pullModel(name){ if (!name) return; try { const r = await api("/api/models/pull", {name}); watch(r.job); } catch(e){ alert(e.message); } }
-async function rmModel(name){ if (!await ask(`Remove ${name}?`, "Deletes the model from this Mac. You can download it again while online.", "Remove", true)) return;
+async function rmModel(name){ if (!await ask(`Remove ${name}?`, "Deletes the model from this computer. You can download it again while online.", "Remove", true)) return;
   try { await api("/api/models/remove", {name}); } catch(e){ alert(e.message); } loadModels(); }
 
 
@@ -609,11 +754,12 @@ async function updateAll(){
 async function loadFolders(){
   const f = await api("/api/folders");
   const rowsHtml = [`<div class="row" style="grid-template-columns:1fr 200px 220px"><div><div class="t">workspace</div><div class="d">${esc(f.workspace)}</div></div>
-     <div><span class="pill ok">Always available</span></div><div class="acts"><button class="btn sm" onclick="codeIn('')">Code here</button></div></div>`]
+     <div><span class="pill ok">Always available</span></div><div class="acts"><button class="btn sm code-action" onclick="codeIn('')">Code here</button></div></div>`]
     .concat(f.folders.map(x => `<div class="row" style="grid-template-columns:1fr 200px 220px"><div><div class="t">${esc(x.name)}</div><div class="d">${esc(x.path)}</div></div>
      <div>${x.exists ? `<span class="pill ok">Read &amp; write</span>` : `<span class="pill bad">Folder missing</span>`} ${x.git ? `<span class="pill">git</span>` : `<span class="pill warn" title="Not a git repository: AI changes can't be undone easily">no git</span>`}</div>
-     <div class="acts"><button class="btn sm" onclick='codeIn(${JSON.stringify(x.path)})' ${x.exists?"":"disabled"}>Code here</button><button class="btn sm danger" onclick='rmFolder(${JSON.stringify(x.path)})'>Remove</button></div></div>`));
+     <div class="acts"><button class="btn sm code-action" onclick='codeIn(${JSON.stringify(x.path)})' ${x.exists?"":"data-missing disabled"}>Code here</button><button class="btn sm danger" onclick='rmFolder(${JSON.stringify(x.path)})'>Remove</button></div></div>`));
   $("#folders").innerHTML = rowsHtml.join("");
+  updateCodingButtons();
 }
 async function addFolder(){
   try { const r = await api("/api/folders/add", {}); if (r.cancelled) return; watch(r.job); loadFolders(); }
@@ -645,6 +791,13 @@ async function loadDocs(){
 }
 
 function refreshAll(){ loadStatus(); if (!$("#tab-library").classList.contains("hidden")) loadLibrary(); if (!$("#tab-models").classList.contains("hidden")) loadModels(); if (!$("#tab-documents").classList.contains("hidden")) loadDocs(); if (!$("#tab-software").classList.contains("hidden")) loadSoftware(); }
+if (hasChoices){
+  $("#components").classList.remove("hidden");
+  $("#choices").innerHTML = Object.entries(labels).map(([key,label]) =>
+    `<label class="toggle"><input type="checkbox" id="choice-${key}" disabled>
+      <div><b>${label}</b><span id="status-${key}"></span></div></label>`).join("");
+  updateCodingButtons();
+}
 loadStatus(); setInterval(loadStatus, 8000);
 showTab((location.hash || "#overview").slice(1));
 </script>

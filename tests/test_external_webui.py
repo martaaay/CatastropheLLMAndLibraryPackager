@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,8 @@ class ExternalWebUI(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
+        logs = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.object(paths, 'LOGS', logs))
         stack.enter_context(patch.object(sys, 'argv', ['configure-webui.py']))
         stack.enter_context(patch.object(ollama, 'external_model', return_value='chat'))
         stack.enter_context(patch.object(ollama, 'check_external'))
@@ -58,6 +61,15 @@ class ExternalWebUI(unittest.TestCase):
                     webui.main()
                 self.assertEqual(self.events, [('POST', '/api/v1/auths/signin'),
                                                ('GET', '/ollama/config'), 'sidebar'])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Ubuntu terminal check')
+    def test_failed_start_invalidates_terminal_check(self):
+        record = Path(paths.LOGS, 'terminal-check')
+        record.write_bytes(b'on:verified sandbox')
+        self.response = 403, {}
+        self.assertEqual(webui.main(), 1)
+        self.assertFalse(record.exists())
+        self.assertIn('Ollama', self.output.getvalue())
 
     def test_unverified_connection_stops_without_disclosure(self):
         for response in [(403, CONFIG), OSError('private-error'), (200, None), (200, {}),

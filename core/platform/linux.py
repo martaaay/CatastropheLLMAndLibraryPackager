@@ -11,13 +11,13 @@ import socket
 import subprocess
 import tempfile
 
-from .. import ollama, paths
+from .. import components, ollama, paths
 from ..util import capture, fetch_text, run, say, spawn, which
 from . import linux_sandbox
 from .base import Platform
 
-APT_PACKAGES = ["curl", "git", "bubblewrap", "zenity", "libnotify-bin", "python3-gi",
-                "gir1.2-ayatanaappindicator3-0.1", "zstd", "exfatprogs", "libfuse2t64", "pciutils"]
+APT_PACKAGES = ["curl", "git", "zstd", "exfatprogs", "libfuse2t64", "pciutils"]
+DESKTOP_PACKAGES = ["zenity", "libnotify-bin", "python3-gi", "gir1.2-ayatanaappindicator3-0.1"]
 OLLAMA_DROPIN = "/etc/systemd/system/ollama.service.d/localllm.conf"
 USER_UNITS = os.path.join(paths.HOME, ".config", "systemd", "user")
 TIMER = os.path.join(USER_UNITS, "localllm-sync.timer")
@@ -25,6 +25,13 @@ SERVICE = os.path.join(USER_UNITS, "localllm-sync.service")
 AUTOSTART = os.path.join(paths.HOME, ".config", "autostart", "localllm-tray.desktop")
 APPS = os.path.join(paths.HOME, ".local", "share", "applications")
 CRON_TAG = "# localllm-monthly-sync"
+
+
+def _registration_would_lose_state():
+    external = ollama.external_model()
+    return paths.STATE != paths.ROOT and (
+        bool(external) or os.path.lexists(os.path.join(paths.STATE, "components.json"))
+    )
 
 
 def _sudo(cmd, interactive=True):
@@ -50,7 +57,14 @@ class Linux(Platform):
     # ------------------------------------------------------------------ installing
     def install_prerequisites(self):
         external = ollama.external_model()
-        missing = [p for p in APT_PACKAGES if capture(["dpkg", "-s", p])[0] != 0]
+        choices = components.load()
+        sandbox = choices["coding"] or choices["terminal"]
+        packages = APT_PACKAGES.copy()
+        if sandbox:
+            packages.append("bubblewrap")
+        if choices["desktop"]:
+            packages.extend(DESKTOP_PACKAGES)
+        missing = [p for p in packages if capture(["dpkg", "-s", p])[0] != 0]
         missing = [p for p in missing if capture(["apt-cache", "show", p])[0] == 0]   # names differ between releases
         if missing and which("apt-get"):
             say(f"Installing system packages: {' '.join(missing)} (asks for your password)")
@@ -62,7 +76,8 @@ class Linux(Platform):
                 say("!! Ollama's installer needs a terminal for the password. Run: bash install.sh")
             else:
                 subprocess.call(["/bin/sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"])
-        self._ensure_bwrap()
+        if sandbox:
+            self._ensure_bwrap()
         if not which("uv"):
             run(["/bin/sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"])
         if not self.kiwix_serve():
@@ -136,7 +151,9 @@ class Linux(Platform):
 
     def build_tray_app(self):
         """Tray icon + app-menu entries (needs python3-gi and the AppIndicator library from apt)."""
-        if ollama.external_model() and paths.STATE != paths.ROOT:
+        if not components.load()["desktop"]:
+            return True
+        if _registration_would_lose_state():
             say("Skipping desktop launchers: they cannot inherit LOCALLLM_STATE. Run panel.sh from this shell.")
             return True
         icon = os.path.join(paths.ROOT, "menubar", "icon.svg")
@@ -280,7 +297,7 @@ class Linux(Platform):
 
     # ------------------------------------------------------------------ monthly schedule (systemd user timer)
     def schedule_monthly(self):
-        if ollama.external_model() and paths.STATE != paths.ROOT:
+        if _registration_would_lose_state():
             raise ollama.ExternalError("Monthly sync cannot inherit LOCALLLM_STATE; run sync.sh manually.")
         os.makedirs(USER_UNITS, exist_ok=True)
         with open(SERVICE, "w") as f:

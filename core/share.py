@@ -15,9 +15,10 @@ EXCLUDE_DIRS = {"data", "webui", "state", "models", "library", "documents", "web
                 "LocalLLM.app", ".git", "backup-before-core-refactor"}
 EXCLUDE_SOFTWARE = {"brew-cache", "python", "npm", "web", "node", "pi", "arduino", "vscode", "ubuntu", "apps"}
 EXCLUDE_FILES = [".env", ".webui_secret_key", "library-selection.*", ".DS_Store", "*.zip", "settings.json",
-                 ".panel-items.txt", "allowed-folders.txt", "*.pyc", "models.json", "external-ollama.json"]
+                 ".panel-items.txt", "allowed-folders.txt", "*.pyc", "models.json", "model-plan.json*", "external-ollama.json"]
 
-ALLOWED_FOLDERS_BLANK = """# Folders (besides workspace/) that the AI terminal and coding agent may read AND write.
+ALLOWED_FOLDERS_BLANK = """# Extra folders the coding agent may read AND write. The Mac terminal and older
+# Ubuntu terminal installations may also use them. The built-in Ubuntu terminal uses workspace/.
 # One absolute path per line, e.g. /Users/you/Projects/my-app
 """
 
@@ -38,8 +39,15 @@ Use the Library tab to choose which collections to download (the full set is ~35
 """
 
 
+def private_component_state(name):
+    return name in ("components.json", "terminal-state.json") or name.startswith(
+        (".components.json.", ".terminal-state.json."))
+
+
 def _skip(rel):
     parts = rel.split(os.sep)
+    if private_component_state(parts[-1]):
+        return True
     if parts[0] in EXCLUDE_DIRS or parts[:2] == ["bootcard", "out"]:
         return True
     if parts[0] == "software" and (len(parts) > 2 and parts[1] in EXCLUDE_SOFTWARE or parts[-1] == "manifest.json"):

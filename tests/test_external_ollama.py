@@ -185,7 +185,8 @@ print(*job.lines)
 
     def test_coding_setup_checks_external_coder_before_install(self):
         self.select()
-        with patch('core.coding.online', side_effect=AssertionError('network')), \
+        with patch('core.platform.linux_sandbox.bwrap', return_value='/usr/bin/bwrap'), \
+             patch('core.coding.online', side_effect=AssertionError('network')), \
              patch.object(hardware, 'coder_model', return_value='ollama/coder:1'), \
              patch.object(paths, 'WORKSPACE', paths.STATE), contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(['coding-setup']), 1)

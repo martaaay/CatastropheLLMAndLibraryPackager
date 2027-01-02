@@ -2,7 +2,8 @@
 import os
 import sys
 
-from . import coding, documents, library, ollama, paths, services
+from . import coding, compose, documents, library, native_webui, ollama, paths, services
+from .cli import component_choices
 from .platform import current
 from .util import capture, disk_free_gb, logged, now, online, run, say, spawn, wait, which
 
@@ -19,8 +20,9 @@ def pull_models():
     say(f"--- this computer: {hw['gpu'] or 'no GPU'} ({hw['gpu_gb']} GB usable GPU memory, {hw['ram_gb']} GB RAM)"
         f" -> {p['tier']} models")
     got = {}
+    picked = hardware.picked_models(hw)
     for role, tags in p["roles"].items():
-        for t in tags:
+        for t in dict.fromkeys(([picked[role]] if role in picked else []) + tags):
             say(f"--- pulling {t}  ({hardware.ROLE_LABELS[role]})")
             if run(["ollama", "pull", t]) == 0:
                 got[role] = t
@@ -28,12 +30,21 @@ def pull_models():
             say(f"   {t} not available, trying next option")
         else:
             say(f"!! none of: {'|'.join(tags)}  (check https://ollama.com/library)")
-    hardware.save(got, p)
+    hardware.save(got, p, picked=bool(picked) and all(got.get(r) == t for r, t in picked.items()))
     run(["ollama", "list"])
+
+
+def webui_prefetch(uvx, platform, in_compose):
+    if native_webui.native_linux(platform, in_compose):
+        return [*native_webui.interpreter(uvx, True), "-c",
+                "from importlib.metadata import version; "
+                f"raise SystemExit(version('open-webui') != '{native_webui.VERSION}')"]
+    return [uvx, "--python", "3.11", "open-webui@latest", "--help"]
 
 
 def setup(skip_coding=False):
     """One-time install of the apps and models. Needs internet."""
+    choices = component_choices()
     main = ollama.external_model()
     if main:
         ollama.check_external(main)
@@ -52,16 +63,27 @@ def setup(skip_coding=False):
             wait(services.ollama_up, 60, every=2)
             pull_models()
         # Pre-fetch the chat app so it works offline later
-        rc, _ = capture([which("uvx") or "uvx", "--python", "3.11", "open-webui@latest", "--help"], timeout=1800)
+        command = webui_prefetch(which("uvx") or "uvx", sys.platform, compose.enabled())
+        rc, _ = capture(command, timeout=1800)
         say("Open WebUI cached." if rc == 0 else "!! Open WebUI pre-fetch failed")
-        say("--- Menu bar app")
-        if not plat.build_tray_app():
-            say("!! menu bar app not built (see logs/menubar-build.log); everything else still works")
-        if not skip_coding and not os.environ.get("LOCALLLM_SKIP_CODING"):
+        if choices["desktop"]:
+            say("--- Menu bar app")
+            if not plat.build_tray_app():
+                say("!! menu bar app not built (see logs/menubar-build.log); everything else still works")
+        if not skip_coding and _coding_enabled():
             if coding.setup_coding() != 0:
                 say("!! offline coding setup had problems; see logs/setup-coding.log")
         say(f"=== setup finished {now()} ===")
     return 0
+
+
+def _coding_enabled():
+    return component_choices()["coding"] and not os.environ.get("LOCALLLM_SKIP_CODING")
+
+
+def setup_tools_or_chat() -> int:
+    """Both full installers must start chat after downloading the reference documents."""
+    return coding.setup_coding() if _coding_enabled() else services.start()
 
 
 def _step(t):
@@ -70,6 +92,7 @@ def _step(t):
 
 def install(no_library=False):
     """ONE COMMAND TO SET UP EVERYTHING (run while online; safe to re-run)."""
+    component_choices()
     paths.ensure_dirs()
     if not online("https://www.apple.com", 5) and not online():
         say("!! No internet connection. The one-time setup needs it.")
@@ -87,8 +110,11 @@ def install(no_library=False):
         return 1
     _step("2/5  Reference documents (Where There Is No Doctor, Army manuals)")
     documents.get_documents()
-    _step("3/5  Offline coding tools + sandbox; starts the chat and loads the documents")
-    if coding.setup_coding() != 0:
+    _step("3/5  Start chat and load documents")
+    if setup_tools_or_chat() != 0:
+        if not _coding_enabled():
+            say("!! Could not start chat.")
+            return 1
         say("!! offline coding setup had problems; see logs/setup-coding.log (continuing)")
     _step("4/5  Offline library")
     if no_library:
@@ -106,7 +132,8 @@ def install(no_library=False):
     say("\n================ Done ================")
     say(f"Chat:        {services.CHAT_URL}   (start it later with: bash start.sh)")
     say(f"Library:     {services.LIBRARY_URL}   (or the 'Offline Library' link in the chat)")
-    say("Coding:      bash code.sh            (sandboxed coding agent in workspace/)")
+    if _coding_enabled():
+        say("Coding:      bash code.sh            (sandboxed coding agent in workspace/)")
     say("Check it:    see TESTING.md (turn Wi-Fi off and try each step)")
     return 0
 
@@ -116,7 +143,7 @@ def full_setup():
     if setup(skip_coding=True) != 0:
         return 1
     documents.get_documents()
-    if coding.setup_coding() != 0:
+    if setup_tools_or_chat() != 0:
         return 1
     library.download(reload=True)
     return 0

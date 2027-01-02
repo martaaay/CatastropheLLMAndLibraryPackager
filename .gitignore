@@ -9,8 +9,13 @@ logs/
 library/
 documents/
 models.json
+model-plan.json*
 external-ollama.json
 settings.json
+components.json
+.components.json.*
+terminal-state.json
+.terminal-state.json.*
 library-selection.*
 allowed-folders.txt
 .panel-items.txt
