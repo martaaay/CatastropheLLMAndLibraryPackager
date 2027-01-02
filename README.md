@@ -1,4 +1,4 @@
-# Catastrophe LLM & Library Packager ("Offline LLM + Data")
+# BUNKR - Catastrophe LLM & Library Packager ("Offline LLM + Data")
 
 Offline AI chat and coding plus a ~300 GB offline library (Wikipedia, Stack Overflow, medical, water, repair,
 farming, chemistry, preparedness PDFs, an offline software library) that keeps working with no internet.
