@@ -33,6 +33,7 @@ KIWIX = "https://download.kiwix.org/zim"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 sys.path.insert(0, HERE)
 from core import components  # noqa: E402
+from core import model_plan  # noqa: E402
 from core import coding as core_coding  # noqa: E402  (shared logic with the scripts)
 from core import library as core_library  # noqa: E402
 from core import util as core_util  # noqa: E402
@@ -643,6 +644,39 @@ def models():
     return {"external": bool(ollama.external_model()), "ollama_running": bool(tags), "installed": inst, "recommended": rec}
 
 
+def model_choices():
+    """The Models tab's picker: what fits this computer, and the saved set of other computers."""
+    from core import card as core_card
+    hw = core_hardware.detect()
+    roles = [r for r in model_plan.ROLES if r in core_hardware.plan(hw)["roles"]]
+    probe = core_card.ollama_models_dir()
+    while not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    return {
+        "this": dict(model_plan.describe(hw, roles), current={r: t for r, t in core_hardware.chosen().items() if r in roles}),
+        "computers": [dict(model_plan.describe(model_plan.computer(cid)), id=cid, label=name) for cid, name in model_plan.PRESETS],
+        "saved": {cid: dict(model_plan.describe(model_plan.computer(cid)), id=cid, label=model_plan.label(cid), pick=pick)
+                  for cid, pick in model_plan.load().items()},
+        "always": [{"name": t[0], "gb": core_hardware.APPROX_GB[t[0]]} for t in core_hardware.ALWAYS.values()],
+        "disk_free": shutil.disk_usage(probe).free,
+    }
+
+
+def apply_model_choice(body):
+    """Saves the set of computers, then downloads in the background. this: null leaves this computer alone."""
+    this = body.get("this")
+    args = ["--drive-only"]
+    if this is not None:
+        hw = core_hardware.detect()
+        roles = [r for r in model_plan.ROLES if r in core_hardware.plan(hw)["roles"]]
+        args = [a for role, tag in model_plan.check_pick(hw, this, roles).items() for a in (f"--{role}", tag)]
+    computers = model_plan.save(body.get("computers"))
+    if this is None and not computers:
+        return 200, {"job": None}
+    j, new = start_job("models", "Download the chosen models", core("models", "get", *args))
+    return (200 if new else 409), {"job": j.id, "error": None if new else "Saved, but a model download is already running. Try again when it finishes."}
+
+
 DOCS_DIR = core_paths.DOCS
 DOC_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain", ".png": "image/png",
              ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
@@ -875,6 +909,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, library_state(refresh="refresh" in q))
             if u.path == "/api/models":
                 return self._send(200, models())
+            if u.path == "/api/models/choices":
+                return self._send(200, model_choices())
+            if u.path == "/api/models/computer":
+                cid = urllib.parse.parse_qs(u.query).get("id", [""])[0]
+                hw = model_plan.computer(cid)
+                return self._send(200, dict(model_plan.describe(hw), id=cid, label=model_plan.label(cid)))
             if u.path == "/api/card":
                 return self._send(200, card_state())
             if u.path == "/api/software":
@@ -1019,8 +1059,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self._send(400, {"error": "Add the folder first"})
                     open_coding_agent(target)
                 return self._send(200, {"ok": True})
-            if path in ("/api/models/pull", "/api/models/remove") and ollama.external_model():
+            if path in ("/api/models/pull", "/api/models/remove", "/api/models/choose") and ollama.external_model():
                 return self._send(403, {"error": "Models are read-only with external Ollama."})
+            if path == "/api/models/choose":
+                return self._send(*apply_model_choice(body))
             if path == "/api/models/pull":
                 name = body.get("name", "")
                 if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", name):
@@ -1040,6 +1082,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         j.stop()
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "not found"})
+        except model_plan.PlanError as exc:
+            return self._send(400, {"error": str(exc)})
         except components.ComponentError as exc:
             return self._send(403, {"error": str(exc)})
         except Exception as e:

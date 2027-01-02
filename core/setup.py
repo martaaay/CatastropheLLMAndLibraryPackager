@@ -20,8 +20,9 @@ def pull_models():
     say(f"--- this computer: {hw['gpu'] or 'no GPU'} ({hw['gpu_gb']} GB usable GPU memory, {hw['ram_gb']} GB RAM)"
         f" -> {p['tier']} models")
     got = {}
+    picked = hardware.picked_models(hw)
     for role, tags in p["roles"].items():
-        for t in tags:
+        for t in dict.fromkeys(([picked[role]] if role in picked else []) + tags):
             say(f"--- pulling {t}  ({hardware.ROLE_LABELS[role]})")
             if run(["ollama", "pull", t]) == 0:
                 got[role] = t
@@ -29,7 +30,7 @@ def pull_models():
             say(f"   {t} not available, trying next option")
         else:
             say(f"!! none of: {'|'.join(tags)}  (check https://ollama.com/library)")
-    hardware.save(got, p)
+    hardware.save(got, p, picked=bool(picked) and all(got.get(r) == t for r, t in picked.items()))
     run(["ollama", "list"])
 
 

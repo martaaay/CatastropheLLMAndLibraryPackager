@@ -58,7 +58,9 @@ cp "$HERE/files/ollama-start" "$ROOTFS/usr/local/lib/localllm/"; chmod 755 "$ROO
 # a snapshot of LocalLLM itself, copied to the data area on first boot if the card has none yet
 python3 "$SRC/localllm.py" share "$WORK/src.zip" >/dev/null
 (cd "$ROOTFS/usr/local/share/localllm" && python3 -m zipfile -e "$WORK/src.zip" . )
-MINIMAL=$MINIMAL USERNAME=$USERNAME chroot "$ROOTFS" /bin/bash -e <<'CHROOT'
+# Cache exactly the chat version the launcher starts; any other one can't start offline.
+WEBUI_VERSION="$(cd "$SRC" && python3 -c 'from core.native_webui import VERSION; print(VERSION)')"
+WEBUI_VERSION=$WEBUI_VERSION MINIMAL=$MINIMAL USERNAME=$USERNAME chroot "$ROOTFS" /bin/bash -e <<'CHROOT'
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 locale-gen en_US.UTF-8 >/dev/null; update-locale LANG=en_US.UTF-8
 useradd -m -u 1000 -s /bin/bash -G sudo,adm,plugdev,dialout,video,render "$USERNAME" 2>/dev/null || true
@@ -104,10 +106,10 @@ if [ "$MINIMAL" = 0 ]; then
   # sign in automatically
   mkdir -p /etc/gdm3; printf '[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=%s\n' "$USERNAME" > /etc/gdm3/custom.conf
   # per-user tools, pre-downloaded so everything works offline: uv, Python 3.11, the chat app, OpenCode
-  runuser -u "$USERNAME" -- bash -lc '
+  runuser -u "$USERNAME" -- env WEBUI_VERSION="$WEBUI_VERSION" bash -lc '
     curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null
     ~/.local/bin/uv python install 3.11
-    ~/.local/bin/uvx --python 3.11 open-webui@latest --help >/dev/null 2>&1 && echo "chat app cached"
+    ~/.local/bin/uvx --python 3.11 --from "open-webui==$WEBUI_VERSION" python -I -c "import importlib.metadata as m; m.version(\"open-webui\")" >/dev/null 2>&1 && echo "chat app cached"
     curl -fsSL https://opencode.ai/install | bash >/dev/null 2>&1 && echo "OpenCode installed" || true'
 fi
 mkdir -p "/home/$USERNAME/.config/autostart"

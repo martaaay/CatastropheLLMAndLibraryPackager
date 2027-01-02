@@ -15,7 +15,7 @@ EXCLUDE_DIRS = {"data", "webui", "state", "models", "library", "documents", "web
                 "LocalLLM.app", ".git", "backup-before-core-refactor"}
 EXCLUDE_SOFTWARE = {"brew-cache", "python", "npm", "web", "node", "pi", "arduino", "vscode", "ubuntu", "apps"}
 EXCLUDE_FILES = [".env", ".webui_secret_key", "library-selection.*", ".DS_Store", "*.zip", "settings.json",
-                 ".panel-items.txt", "allowed-folders.txt", "*.pyc", "models.json", "external-ollama.json"]
+                 ".panel-items.txt", "allowed-folders.txt", "*.pyc", "models.json", "model-plan.json*", "external-ollama.json"]
 
 ALLOWED_FOLDERS_BLANK = """# Extra folders the coding agent may read AND write. The Mac terminal and older
 # Ubuntu terminal installations may also use them. The built-in Ubuntu terminal uses workspace/.

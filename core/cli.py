@@ -32,6 +32,9 @@ USAGE = """commands:
   sandbox-check [MODE] [ROOT]
   schedule on|off|status     automatic monthly updates
   full-setup                 everything in the foreground (the control panel's "Run full setup")
+  models [ID]                models that fit this computer, or another one (nvidia-12, mac-32, cpu-16)
+  models get [--main TAG] [--coder TAG] [--drive-only]   download and use them; also those for "support"
+  models support [ID...]     the computers a drive should work on (none: back to the default)
   share [OUT.zip]            clean copy for a friend
   terminal                   open a terminal set up for offline installs
   make-card --image IMG [--disk ID] [--data library,documents,software,models] [--models card|chosen|all|none] [--data-gb N]
@@ -110,6 +113,9 @@ def main(argv=None):
                 return 0
             print("on" if p.monthly_scheduled() else "off")
             return 0
+        if cmd == "models":
+            from .model_plan import cli as models_cli
+            return models_cli(rest)
         if cmd == "share":
             from .share import make_share
             return make_share(rest[0] if rest else None)

@@ -151,10 +151,23 @@ folders, drives, and live task logs. Only reachable from this computer; actions 
 - Coding tools: OpenAI-compatible endpoint `http://localhost:11434/v1` (any API key)
 
 ## Models
-- `qwen4:35b-a3b` – main (falls back to `qwen3.6:35b`)
-- `qwen3-coder:30b` – fast coding (falls back to `qwen3.8:27b`)
-- `qwen2.5-coder:1.5b` – editor autocomplete
-- `nomic-embed-text` – document search
+Setup detects this computer's graphics memory and recommends models that fit. To choose yourself, open the
+control panel's **Models** tab (before or after setup):
+- **This computer:** pick a chat and a coding model from the ones that should fit.
+- **Other computers:** add any you want to support, such as "NVIDIA 12 GB" or "Mac, 32 GB", or type in the memory.
+  A boot drive carries the models for all of them without duplicates, and each PC uses the ones that suit it.
+
+With none added, a drive carries the models for 24 GB and 8-12 GB NVIDIA cards. Whether a model fits is an estimate
+(file size plus room for a conversation), not a speed or quality test. In a terminal:
+
+```bash
+bash core/run.sh models                     # what fits this computer
+bash core/run.sh models nvidia-12           # what fits another one (also mac-32, cpu-16, ...)
+bash core/run.sh models support nvidia-8 nvidia-24
+bash core/run.sh models get --main gemma4:12b   # download and use; also gets those for "support"
+```
+
+Every computer also gets `qwen2.5-coder:1.5b` (editor autocomplete) and `nomic-embed-text` (document search).
 Context window is 64K.
 
 ### Ubuntu: optional components

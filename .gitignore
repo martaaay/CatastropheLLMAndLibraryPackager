@@ -9,6 +9,7 @@ logs/
 library/
 documents/
 models.json
+model-plan.json*
 external-ollama.json
 settings.json
 components.json

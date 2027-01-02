@@ -139,13 +139,10 @@ def list_models(models_dir):
 
 
 def card_model_names():
-    """Models for PCs with RTX cards: the 24 GB and 8-12 GB choices, plus autocomplete + embeddings."""
-    from .hardware import ALWAYS, TIERS
-    names = []
-    for _, tier, roles in TIERS:
-        if tier in ("24 GB", "8-12 GB"):
-            names += [tags[0] for tags in roles.values()]
-    return names + [tags[0] for tags in ALWAYS.values()]
+    """Models for the computers picked in the Models tab (default: 24 GB and 8-12 GB RTX cards),
+    plus autocomplete + embeddings."""
+    from .model_plan import drive_models
+    return drive_models()
 
 
 def ensure_card_models():
@@ -194,6 +191,8 @@ def copy_localllm(dst_root, data, src_root=None):
 
     def skip(rel):
         parts = rel.split(os.sep)
+        if rel == "model-plan.json":   # the drive picks models for each PC from it
+            return False
         if private_component_state(parts[-1]) or parts[-1].endswith((".part", ".copying")):
             return True
         if parts[0] in ("library", "documents"):

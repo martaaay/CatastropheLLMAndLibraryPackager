@@ -60,6 +60,8 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .pill.bad{background:var(--bad-soft);color:var(--bad)} .pill.info{background:var(--info-soft);color:var(--info)}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;position:sticky;top:10px;z-index:5;box-shadow:var(--shadow)}
 .toolbar .grow{flex:1}
+#picker select,#picker input[type=number]{font:inherit;font-size:13px;color:inherit;border:1px solid var(--line);border-radius:8px;padding:4px 8px;background:var(--bg);max-width:100%}
+#picker .toolbar{margin-top:12px}
 .toolbar input[type=search]{all:unset;border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-width:200px;background:var(--bg)}
 .meter{height:6px;background:var(--bg);border-radius:99px;overflow:hidden;width:160px;border:1px solid var(--line)}
 .meter i{display:block;height:100%;background:var(--accent)}
@@ -223,8 +225,23 @@ dialog .act{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
     <!-- MODELS -->
     <section id="tab-models" class="hidden">
       <h1>Models</h1>
-      <p class="lede">AI models run by Ollama on this Mac's GPU.</p>
-      <h2>Recommended</h2>
+      <p class="lede">The AI models Ollama runs on this computer, and the ones a drive should carry for other computers.</p>
+      <div id="picker">
+        <h2>Choose models</h2>
+        <p class="lede">Tick the computers you want to support. Each one lists models that should fit its memory. Nothing downloads until you press the button.</p>
+        <div class="rows" id="pickrows"></div>
+        <div class="toolbar" style="position:static">
+          <select id="addcomputer" aria-label="Add another computer" onchange="addComputer(this.value)"></select>
+          <span id="customcomputer" class="hidden">
+            <select id="customkind" aria-label="Kind of computer"><option value="nvidia">NVIDIA card, memory on the card</option><option value="mac">Mac, total memory</option><option value="cpu">No NVIDIA card, total RAM</option></select>
+            <input type="number" id="customgb" min="4" max="512" value="16" style="width:80px" aria-label="Memory in GB"> GB
+            <button class="btn" onclick="addCustom()">Add</button>
+          </span>
+        </div>
+        <div class="note" id="picksum" role="status"></div>
+        <div style="margin:10px 0 0"><button class="btn primary" id="pickgo" onclick="applyModels()">Download and use</button></div>
+      </div>
+      <h2>In use on this computer</h2>
       <div class="rows" id="recmodels"></div>
       <h2>Installed</h2>
       <div class="rows" id="instmodels"></div>
@@ -602,7 +619,7 @@ async function loadCard(){
     row("1. Build the system image", c.os === "macos" ? "Ubuntu + NVIDIA driver + Ollama + the chat app, built in Docker (install Docker Desktop or OrbStack first). Needs internet and ~60 GB free; 1–3 hours on Apple Silicon." : "Ubuntu + NVIDIA driver + Ollama + the chat app. Needs internet and ~60 GB free.",
         c.image ? `<span class="pill ok">Ready</span><div class="d" style="margin-top:3px">${esc(c.image)}</div>` : `<span class="pill">Not built yet</span>`,
         `<button class="btn sm ${c.image ? "" : "primary"}" onclick="cardAct('build')">${c.image ? "Rebuild" : "Build"}</button>`) +
-    row("2. Write a boot drive", `Erases the drive, writes the system, adds a shared exFAT area with LocalLLM, your library (${fmt(c.library_bytes)}), documents, software and the models that fit RTX cards, and turns the spare space into a Linux work area for projects, the AI workspace and chats when booted. Opens a Terminal (asks for your password).`,
+    row("2. Write a boot drive", `Erases the drive, writes the system, adds a shared exFAT area with LocalLLM, your library (${fmt(c.library_bytes)}), documents, software and the models for the computers ticked in the Models tab (RTX cards by default), and turns the spare space into a Linux work area for projects, the AI workspace and chats when booted. Opens a Terminal (asks for your password).`,
         `<span class="pill">${fmt(need)}+ of data</span>`,
         `<button class="btn sm primary" ${c.image ? "" : "disabled"} onclick="cardAct('write')">Write card…</button>`) +
     row("Update a boot drive", "Copies new library collections, documents, software and models onto a plugged-in boot drive (only what changed).",
@@ -623,10 +640,65 @@ async function cardAct(which){
 }
 
 // ---------- models
+let PICK = null, INSTALLED = {};
+const roleNames = {main:"Chat", coder:"Coding"};
+async function loadPicker(){
+  if (PICK) { drawPicker(); return; }   // keep unsaved choices while the page refreshes
+  let c; try { c = await api("/api/models/choices"); } catch(e){ $("#pickrows").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const first = d => Object.fromEntries(Object.entries(d.options).map(([r, o]) => [r, o[0].name]));
+  const offered = (d, pick) => Object.fromEntries(Object.entries(d.options).map(([r, o]) => [r, o.some(x => x.name === pick[r]) ? pick[r] : o[0].name]));
+  PICK = {rows:[{id:"this", label:"This computer", on:true, ...c.this, pick:offered(c.this, c.this.current)}]
+    .concat(Object.values(c.saved).map(d => ({...d, on:true}))), presets:c.computers, always:c.always, free:c.disk_free, first};
+  drawPicker();
+}
+function pickTotals(){
+  const need = {}, on = PICK.rows.filter(r => r.on);
+  on.forEach(r => Object.entries(r.pick).forEach(([role, t]) => need[t] = r.options[role].find(o => o.name === t).gb));
+  if (on.length) PICK.always.forEach(a => need[a.name] = a.gb);
+  const todo = Object.keys(need).filter(t => !INSTALLED[t] && !INSTALLED[t + ":latest"]);
+  const sum = a => a.reduce((n, t) => n + need[t], 0) * 1e9;
+  return {count:Object.keys(need).length, total:sum(Object.keys(need)), todo:todo.length, download:sum(todo), on:on.length};
+}
+function drawPicker(){
+  $("#pickrows").innerHTML = PICK.rows.map((r, i) => `<div class="row" style="grid-template-columns:minmax(190px,1fr) 2fr 84px">
+    <label class="toggle" style="padding:0"><input type="checkbox" ${r.on ? "checked" : ""} onchange="PICK.rows[${i}].on=this.checked;drawPicker()"><div><b>${esc(r.label)}</b><span>${r.id === "this" ? esc(r.hw.gpu || "No NVIDIA card") + " · " : ""}${r.usable_gb} GB usable for AI</span></div></label>
+    <div>${Object.entries(r.options).map(([role, opts]) => { const cur = opts.find(o => o.name === r.pick[role]);
+      return `<div style="margin:2px 0 6px"><label>${roleNames[role]} <select aria-label="${roleNames[role]} model for ${esc(r.label)}" ${r.on ? "" : "disabled"} onchange="PICK.rows[${i}].pick['${role}']=this.value;drawPicker()">${opts.map(o =>
+        `<option value="${esc(o.name)}" ${o === cur ? "selected" : ""}>${esc(o.name)} · ${o.gb} GB${o.recommended ? " · recommended" : ""}</option>`).join("")}</select></label>${cur.note ? `<div class="d">${esc(cur.note)}</div>` : ""}</div>`; }).join("")}</div>
+    <div class="acts">${r.id === "this" ? "" : `<button class="btn sm" onclick="PICK.rows.splice(${i},1);drawPicker()">Remove</button>`}</div></div>`).join("");
+  const have = new Set(PICK.rows.map(r => r.id));
+  $("#addcomputer").innerHTML = `<option value="">Add another computer…</option>` + PICK.presets.filter(p => !have.has(p.id)).map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join("") + `<option value="custom">Something else…</option>`;
+  const t = pickTotals(), others = PICK.rows.some(r => r.on && r.id !== "this"), short = t.download > PICK.free;
+  $("#picksum").textContent = (t.on ? `${t.count} models, ${fmt(t.total)} in total. ${t.todo ? `${t.todo} to download: ${fmt(t.download)}` : "All downloaded already"}. ${fmt(PICK.free)} free here.` : "No computers ticked.")
+    + (short ? " That's more than fits on this computer: pick smaller models or fewer computers." : "")
+    + (others ? " A drive will carry the models for the other ticked computers, and each PC picks the ones that suit it when it starts." : " A drive carries the default models for 24 GB and 8–12 GB NVIDIA cards unless you add computers here.");
+  $("#pickgo").textContent = PICK.rows[0].on ? (t.todo ? "Download and use" : "Use these models") : (t.on ? "Download" : "Save");
+  $("#pickgo").disabled = short;
+}
+function addComputer(id){
+  $("#customcomputer").classList.toggle("hidden", id !== "custom");
+  const p = PICK.presets.find(p => p.id === id);
+  if (p){ PICK.rows.push({...p, on:true, pick:PICK.first(p)}); drawPicker(); }
+}
+async function addCustom(){
+  const id = `${$("#customkind").value}-${parseInt($("#customgb").value, 10)}`;
+  if (PICK.rows.some(r => r.id === id)) return;
+  try { const p = await api(`/api/models/computer?id=${encodeURIComponent(id)}`); PICK.rows.push({...p, on:true, pick:PICK.first(p)}); $("#customcomputer").classList.add("hidden"); drawPicker(); }
+  catch(e){ alert(e.message); }
+}
+async function applyModels(){
+  const on = PICK.rows.filter(r => r.on), me = on.find(r => r.id === "this");
+  const computers = Object.fromEntries(on.filter(r => r !== me).map(r => [r.id, r.pick]));
+  try { const r = await api("/api/models/choose", {this: me ? me.pick : null, computers}); PICK = null;
+    if (r.job) watch(r.job); loadModels(); } catch(e){ alert(e.message); }
+}
 async function loadModels(){
   const m = await api("/api/models");
   $("#addmodel").hidden = m.external;
   $("#modelname").parentElement.style.display = m.external ? "none" : "";
+  $("#picker").hidden = m.external;
+  INSTALLED = Object.fromEntries(m.installed.map(x => [x.name, 1]));
+  if (!m.external) loadPicker();
   if (m.external) {
     $("#recmodels").innerHTML = '<div class="empty">External Ollama (read-only)</div>' +
       m.recommended.map(r => `<div class="row">${esc(r.name)} — ${r.installed ? "Installed" : "Missing"}</div>`).join("");
@@ -643,7 +715,7 @@ async function loadModels(){
     <div class="acts"><button class="btn sm danger" onclick="rmModel('${esc(x.name)}')">Remove</button></div></div>`).join("") : `<div class="empty">No models yet.</div>`;
 }
 async function pullModel(name){ if (!name) return; try { const r = await api("/api/models/pull", {name}); watch(r.job); } catch(e){ alert(e.message); } }
-async function rmModel(name){ if (!await ask(`Remove ${name}?`, "Deletes the model from this Mac. You can download it again while online.", "Remove", true)) return;
+async function rmModel(name){ if (!await ask(`Remove ${name}?`, "Deletes the model from this computer. You can download it again while online.", "Remove", true)) return;
   try { await api("/api/models/remove", {name}); } catch(e){ alert(e.message); } loadModels(); }
 
 
