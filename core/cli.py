@@ -26,6 +26,7 @@ USAGE = """commands:
   drives                     list connected external drives
   copy-to-drive PATH [--data ...] [--models card|all|none]   copy everything onto a drive (nothing erased)
   erase-drive [--disk ID]    erase a whole external drive as exFAT (works on Mac, Windows, Linux)
+  assistant [NAME]           online helper for setup: claude, openai, gemini or grok (installs it if needed)
   open documents|workspace|library|software|logs
   open-code [FOLDER]         open a terminal window running the coding agent
 """
@@ -109,6 +110,9 @@ def main(argv=None):
             paths.ensure_dirs(where)
             current().open_path(where)
             return 0
+        if cmd == "assistant":
+            from .assistants import cli as assistant_cli
+            return assistant_cli(rest)
         if cmd == "open-code":
             import os
             from . import paths

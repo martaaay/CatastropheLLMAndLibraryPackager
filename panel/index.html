@@ -159,6 +159,10 @@ dialog .act{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
       <div style="margin:0 0 14px"><button class="btn primary" onclick="confirmRun('everything','Run full setup?','Installs apps and models, downloads documents, sets up offline coding and the sandbox, then downloads your selected library collections. Needs internet; can take hours.')">Run full setup</button></div>
       <div class="steps" id="steps"></div>
 
+      <h2 style="margin-top:28px">Online AI help</h2>
+      <p class="lede">While you have internet, one of these can help set up this computer: drivers, Wi-Fi, models, or whatever went wrong. You need your own account. They won't work offline; that's what the built-in models are for. Unlike the offline coding agent, they aren't sandboxed: they can read your files and run commands as you, so check what they ask to do.</p>
+      <div class="rows" id="assistants"></div>
+
       <h2 style="margin-top:28px">LocalLLM drive (SSD, micro SD or USB)</h2>
       <p class="lede">Two ways to put everything on an external drive. <b>Copy everything</b> just copies files onto a drive you already have (for carrying or installing on other computers). <b>Build + write</b> makes the drive <b>boot a PC with an NVIDIA RTX graphics card</b> straight into the offline AI and library; it erases the drive. A 1 TB USB SSD is ideal; a fast A2 micro SD in a USB 3 reader works too.</p>
       <details class="docgroup" style="margin-bottom:12px"><summary><b>Which drive should I get?</b> <span class="d" style="color:var(--muted)">· guidance and examples (December 2026)</span></summary>
@@ -299,7 +303,7 @@ function showTab(t){
   document.querySelectorAll("nav button[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll("main > section").forEach(s => s.classList.toggle("hidden", s.id !== "tab-"+t));
   location.hash = t;
-  if (t === "library") loadLibrary(); if (t === "models") loadModels(); if (t === "documents") loadDocs(); if (t === "folders") loadFolders(); if (t === "software") loadSoftware(); if (t === "setup") loadCard(); if (t === "activity") loadJobs();
+  if (t === "library") loadLibrary(); if (t === "models") loadModels(); if (t === "documents") loadDocs(); if (t === "folders") loadFolders(); if (t === "software") loadSoftware(); if (t === "setup") { loadCard(); loadAssistants(); } if (t === "activity") loadJobs();
 }
 document.querySelectorAll("nav button[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
@@ -506,6 +510,15 @@ $("#swshare").onchange = async e => {
   await api("/api/software/share", {on: e.target.checked}); loadSoftware();
 };
 
+
+// ---------- online assistants
+async function loadAssistants(){
+  let a; try { a = await api("/api/assistants"); } catch(e){ return; }
+  $("#assistants").innerHTML = a.assistants.map(x => `<div class="row" style="grid-template-columns:1fr 110px 140px"><div><div class="t">${esc(x.name)}</div><div class="d">${esc(x.app)} by ${esc(x.maker)}. Needs ${esc(x.account)}.</div></div>
+    <div>${x.installed ? `<span class="pill ok">Installed</span>` : ""}</div><div class="acts"><button class="btn sm" ${a.online ? "" : `disabled title="Needs internet"`} onclick="openAssistant('${x.id}')">${x.installed ? "Open" : "Install and open"}</button></div></div>`).join("")
+    + (a.online ? "" : `<div class="empty">You're offline. Connect to a network, then reopen this tab.</div>`);
+}
+async function openAssistant(id){ try { await api("/api/assistants/open", {id}); } catch(e){ ask("Can't open it", e.message, "OK"); } }
 
 // ---------- boot card
 async function loadCard(){
