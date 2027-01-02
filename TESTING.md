@@ -133,6 +133,24 @@ project down with the same file list and start without the offline overlay.
 
 ## Native checks (not Compose)
 
+## Ubuntu 26.04 headless check
+
+Use the [minimal setup](README.md#minimal-headless-setup-ubuntu-2604) instead of the full-library checks below. With all three components off, confirm that the panel opens manually and Python DevDocs is available at http://127.0.0.1:8090.
+
+1. Disconnect external networking, keeping loopback and the local external Ollama service running. Confirm internet access is blocked.
+2. Run `bash stop.sh`, then `bash start.sh --no-browser` and `bash status.sh`.
+3. Open http://127.0.0.1:3000 manually. In a fresh Offline Assistant chat, ask it to read the Python DevDocs article on `itertools` and explain the `strict` option for `batched`. Follow the citation to the local article and compare the answer with the text. Search alone can miss version details.
+
+**Scope of verification:** A clean headless Ubuntu 26.04 setup used existing Ollama models and one ZIM. No coding or desktop installation or Open Terminal install request was observed. A repeat setup used cached downloads. After a loopback-only restart, chat returned a working local citation in Chromium (HTTP 200); embeddings had 768 dimensions. All eight panel selections survived save and reload. This did not test a desktop session or running the coding agent.
+
+**Native Ubuntu chat terminal:** In a disposable home on a sandbox-capable system, start online with default choices. Check that the panel reports a verified sandbox, there is one packager machine, and a chat terminal command can write a marker in `workspace/` but cannot read a private home file. Stop services, disconnect, restart and check the marker. Disable the terminal and start services again: its health route must return 404, while chat, the workspace and unrelated machines survive. Re-enable offline and repeat the workspace test. Repeat with Bubblewrap unavailable: the terminal must stay unavailable, with chat still working. Never relax the sandbox to make this pass.
+
+Start with the terminal explicitly off in a separate empty home. Check that no machine or Open Terminal installation appears. On an installation with a pre-existing packager machine, verify ownership before enabling or disabling it; a machine disabled independently must remain disabled.
+
+---
+
+The following checks assume a full library and the corresponding optional tools.
+
 ## 1. Start it (Wi-Fi ON the first time after any update)
     cd ~/Projects/LocalLLM && bash stop.sh && bash start.sh
 Look for:

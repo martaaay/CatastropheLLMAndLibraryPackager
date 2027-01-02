@@ -4,8 +4,19 @@ gir1.2-ayatanaappindicator3-0.1). Starts the control panel and the services in t
 their status, and opens the chat, library and control panel."""
 import os
 import subprocess
+import sys
 import threading
 import urllib.request
+
+DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, DIR)
+from core import components
+
+try:
+    if not components.load()["desktop"]:
+        sys.exit(0)
+except components.ComponentError as exc:
+    sys.exit(str(exc))
 
 import gi
 
@@ -14,7 +25,6 @@ gi.require_version("AyatanaAppIndicator3", "0.1")
 from gi.repository import AyatanaAppIndicator3 as AI  # noqa: E402
 from gi.repository import GLib, Gtk  # noqa: E402
 
-DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 LOG = open(os.path.join(DIR, "logs", "tray.log"), "a") if os.path.isdir(os.path.join(DIR, "logs")) else subprocess.DEVNULL
 
 

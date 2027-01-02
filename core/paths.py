@@ -48,10 +48,11 @@ def ensure_dirs(*dirs):
 
 def sandbox_setting(key, default="no"):
     try:
-        for line in open(SANDBOX_CONF):
-            line = line.split("#", 1)[0].strip()
-            if line.startswith(key + "="):
-                return line.split("=", 1)[1].strip().strip('"')
+        with open(SANDBOX_CONF) as config:
+            for line in config:
+                line = line.split("#", 1)[0].strip()
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"')
     except FileNotFoundError:
         pass
     return default

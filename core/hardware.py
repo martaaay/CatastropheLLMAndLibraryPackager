@@ -9,6 +9,7 @@ import re
 import sys
 
 from . import ollama, paths
+from .cli import component_choices
 from .util import capture, which
 
 MODELS_FILE = os.path.join(paths.STATE, "models.json")   # per computer (a boot card moves between PCs)
@@ -55,6 +56,12 @@ def detect():
     return {"gpu": None, "gpu_gb": 0, "ram_gb": round(ram, 1)}
 
 
+def _active_roles(models):
+    if component_choices()["coding"]:
+        return models
+    return {role: tag for role, tag in models.items() if role in ("main", "embed")}
+
+
 def plan(hw=None):
     """{'tier', 'hw', 'roles': {role: [tags...]}} for this computer (or the given hardware)."""
     hw = hw or detect()
@@ -63,22 +70,62 @@ def plan(hw=None):
         usable = min(7.9, hw["ram_gb"] / 4)
     for min_gb, name, roles in TIERS:
         if usable >= min_gb:
-            return {"tier": name, "hw": hw, "roles": dict(roles, **ALWAYS)}
+            return {"tier": name, "hw": hw, "roles": _active_roles(dict(roles, **ALWAYS))}
+
+
+def _saved_models():
+    try:
+        with open(MODELS_FILE) as f:
+            saved = json.load(f)["models"]
+            if isinstance(saved, dict) and all(isinstance(t, str) for t in saved.values()):
+                return saved
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def chosen():
     """The models setup installed ({role: tag}), or the plan's first choices."""
+    saved = _saved_models()
+    if saved is not None:
+        return _active_roles(saved)
+    return {r: tags[0] for r, tags in plan()["roles"].items()}
+
+
+def coding_only_tags():
+    """Exclude known coding downloads from refresh, never a shared chat or embedding tag."""
+    if component_choices()["coding"]:
+        return set()
+    coding, chat = set(), set()
+    for _, _, roles in TIERS:
+        coding.update(roles["coder"])
+        chat.update(roles["main"])
+    coding.update(ALWAYS["autocomplete"])
+    chat.update(ALWAYS["embed"])
     try:
-        with open(MODELS_FILE) as f:
-            return json.load(f)["models"]
-    except Exception:
-        return {r: tags[0] for r, tags in plan()["roles"].items()}
+        with open(paths.OPENCODE_CONFIG) as f:
+            prefs = json.load(f)
+    except (OSError, ValueError):
+        prefs = {}
+    if isinstance(prefs, dict):
+        for key in ("model", "small_model"):
+            model = prefs.get(key)
+            if isinstance(model, str) and model.startswith("ollama/"):
+                coding.add(model.removeprefix("ollama/"))
+    for role, tag in (_saved_models() or {}).items():
+        (coding if role in ("coder", "autocomplete") else chat).add(tag)
+    return {ollama.canonical(t) for t in coding} - {ollama.canonical(t) for t in chat}
 
 
 def save(models, p):
+    enabled = component_choices()["coding"]
+    if not enabled:
+        # Keep inactive role assignments for refresh filtering and later re-enablement.
+        inactive = {r: t for r, t in (_saved_models() or {}).items() if r in ("coder", "autocomplete")}
+        models = inactive | _active_roles(models)
     with open(MODELS_FILE, "w") as f:
         json.dump({"tier": p["tier"], "hardware": p["hw"], "models": models}, f, indent=1)
-    apply_opencode(models.get("coder"))
+    if enabled:
+        apply_opencode(models.get("coder"))
 
 
 def apply_opencode(coder):
@@ -86,7 +133,8 @@ def apply_opencode(coder):
     if not coder:
         return
     try:
-        cfg = json.load(open(paths.OPENCODE_CONFIG))
+        with open(paths.OPENCODE_CONFIG) as f:
+            cfg = json.load(f)
     except Exception:
         return
     want = f"ollama/{coder}"
@@ -129,22 +177,23 @@ def auto_choose():
         return None
     norm = lambda t: t if ":" in t else t + ":latest"   # noqa: E731
     have = lambda t: norm(t) in installed or t in installed   # noqa: E731
-    try:
-        cur = json.load(open(MODELS_FILE))["models"]
-        if all(have(t) for t in cur.values()):
-            return cur
-    except Exception:
-        pass
+    cur = _active_roles(_saved_models() or {})
+    if cur and all(have(t) for t in cur.values()):
+        return cur
     p = plan()
     start = next(i for i, t in enumerate(TIERS) if t[1] == p["tier"])
     got = {}
     for role in ("main", "coder"):
+        if role not in p["roles"]:
+            continue
         for _, _, roles in TIERS[start:]:   # this computer's tier first, then smaller ones
             t = next((t for t in roles[role] if have(t)), None)
             if t:
                 got[role] = t
                 break
     for role, tags in ALWAYS.items():
+        if role not in p["roles"]:
+            continue
         t = next((t for t in tags if have(t)), None)
         if t:
             got[role] = t

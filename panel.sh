@@ -5,8 +5,10 @@
 . "$(cd "$(dirname "$0")" && pwd -P)/core/bootstrap.sh"
 PORT="${PANEL_PORT:-8899}"
 BG=0; [ "${1:-}" = "--background" ] && BG=1
+DESKTOP=$(ll_check_components panel) || exit 1
+[ "$DESKTOP" = 1 ] || BG=1
 mkdir -p "$LL_DIR/logs"
-open_url() { [ $BG = 1 ] && return; if command -v open >/dev/null; then open "$1"; else xdg-open "$1" >/dev/null 2>&1; fi; }
+open_url() { [ $BG = 1 ] && return 0; if command -v open >/dev/null; then open "$1"; else xdg-open "$1" >/dev/null 2>&1; fi; }
 
 if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/api/ping"; then open_url "http://127.0.0.1:$PORT/"; exit 0; fi
 ll_need_uv $BG || exit 1

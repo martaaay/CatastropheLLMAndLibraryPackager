@@ -121,6 +121,7 @@ See [Compose acceptance](TESTING.md#docker-compose-acceptance) for isolation tes
 | Control panel | Setup, library, software, models, AI folders, drives | http://127.0.0.1:8899 |
 
 ## Get started
+For Ubuntu without coding, the AI terminal or a desktop, [choose components before setup](#ubuntu-optional-components).
 ```bash
 git clone https://github.com/martaaay/CatastropheLLMAndLibraryPackager.git LocalLLM
 cd LocalLLM
@@ -131,7 +132,7 @@ Setup needs internet once (apps, ~60 GB of models, the library you pick). After 
 Your chats, library, documents and settings stay in the folder and are ignored by git (see `.gitignore`).
 
 ## Menu bar / tray icon
-On a Mac, setup builds **LocalLLM.app** (the "Offline LLM + Data" icon next to the clock); on Ubuntu, a tray icon.
+On a Mac, setup builds **LocalLLM.app** (the "Offline LLM + Data" icon next to the clock); on Ubuntu with desktop integration enabled, a tray icon.
 It keeps the chat, library and control panel running in the background, shows their status, and opens each one.
 
 ## Control panel (easiest)
@@ -155,6 +156,47 @@ folders, drives, and live task logs. Only reachable from this computer; actions 
 - `qwen2.5-coder:1.5b` – editor autocomplete
 - `nomic-embed-text` – document search
 Context window is 64K.
+
+### Ubuntu: optional components
+
+In the panel, open **Setup → Optional components**, then **Save choices**. Saving changes future runs, not active sessions. It doesn't install or uninstall software. Check **Observed** and the next action, not just the requested switch.
+
+- **Coding (default on):** Off blocks coding setup and launch and skips coder and autocomplete downloads. Chat and embedding models remain available. To use coding again, enable it and rerun **Apps and AI models** (`bash setup.sh --skip-coding`) to install bubblewrap before running `bash setup-coding.sh`. If you use external Ollama, you must provide the configured coder model on that server; setup won't pull it. `--skip-coding` only skips coding for one run; it doesn't control the AI terminal.
+- **AI terminal in chat (default on):** Start services online once. On native Ubuntu, the packager installs Open Terminal 0.19.4 with uv and checks the Bubblewrap sandbox before starting it. It uses the managed-machine APIs in Open WebUI 0.14.3, so native Ubuntu pins that release. Start services again after changing the switch and check **Activity**. Off keeps the files and workspace. If installation or verification fails, chat remains available without the terminal. After a minimal install, rerun `bash setup.sh --skip-coding` to install Bubblewrap before retrying. The standalone offline install shell is separate.
+- **Desktop (default on):** Off skips tray-only packages, launcher and autostart registration, tray startup and automatic browser opening. Restart to apply. Existing entries stay in place. To enable desktop integration, turn it on, run setup and sign in again.
+
+The panel saves `components.json` in `LOCALLLM_STATE` (default: project root), separate from `settings.json`. A missing file or omitted key uses the defaults above. Use only the three keys shown below with JSON booleans; invalid files block setup and startup.
+
+#### Minimal headless setup (Ubuntu 26.04)
+
+Start online in a fresh checkout with the default state directory. Use the [existing Ollama service](#ubuntu-use-an-existing-ollama-service) instructions below: run Ollama locally with `qwen2.5:14b` and `nomic-embed-text` already installed. Before setup, create these files in the project root. If any already exist, review them first; don't overwrite existing settings or library selections.
+
+`components.json`:
+```json
+{"coding":false,"terminal":false,"desktop":false}
+```
+
+`external-ollama.json`:
+```json
+{"main":"qwen2.5:14b"}
+```
+
+`library-selection.txt` (one Python DevDocs collection):
+```text
+devdocs|devdocs_en_python_
+```
+
+From the project root, run each command in order, checking for errors before continuing:
+
+```bash
+bash setup.sh --skip-coding
+bash download-library.sh --items-file "$PWD/library-selection.txt"
+bash panel.sh --background
+bash start.sh --no-browser
+bash status.sh
+```
+
+Open the [panel](http://127.0.0.1:8899) and [chat](http://127.0.0.1:3000) manually. See [the offline check](TESTING.md#ubuntu-2604-headless-check) for what was verified.
 
 ### Ubuntu: use an existing Ollama service
 
@@ -244,9 +286,9 @@ requirements limit `rpi-lgpio` to ARM Linux. Mac and Pi cross-downloads
 remain best effort and may need source builds; they are not install-tested.
 
 ## Offline coding
-- One-time, online: `bash setup-coding.sh` (installs OpenCode, primes it, installs + sandboxes the chat's AI terminal, runs the sandbox self-test).
+- One-time, online: `bash setup-coding.sh` installs and primes OpenCode and runs the sandbox self-test. On Mac it also installs and sandboxes the chat's AI terminal. On Ubuntu the [AI terminal has its own switch](#ubuntu-optional-components).
 - Coding agent: `bash code.sh` (works in `workspace/`) or `bash code.sh ~/Projects/my-app`.
-- Chat terminal: pick the **This Mac** machine in the chat; it starts in `workspace/`.
+- Mac chat terminal: pick the **This Mac** machine in the chat; it starts in `workspace/`.
 - Containment details: `sandbox/README.md`. Re-check any time: `bash sandbox-check.sh`.
 
 ## For a friend
@@ -258,8 +300,7 @@ The bundled Node.js runtime needs `libatomic.so.1`. If missing, install it befor
 
 Same setup on an Ubuntu 24.04 PC: `bash install.sh` (asks for your password for system packages and
 Ollama). An NVIDIA graphics card makes the AI fast; setup picks models that fit its memory (24 GB cards
-get the 30B models, 8-12 GB cards 8B/7B). Afterwards: "LocalLLM Control Panel" in the app menu and a
-tray icon at the top right. The AI sandbox uses bubblewrap (see `sandbox/README.md`).
+get the 30B models, 8-12 GB cards 8B/7B). Desktop integration is optional; see [Ubuntu components](#ubuntu-optional-components). The AI sandbox uses bubblewrap (see `sandbox/README.md`).
 
 ### Fetching offline Ubuntu packages
 

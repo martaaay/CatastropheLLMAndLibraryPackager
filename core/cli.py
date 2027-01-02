@@ -2,7 +2,21 @@
 import argparse
 import sys
 
+from . import components
 from .ollama import ExternalError
+
+
+def component_choices(command=None):
+    """Check policy before bootstrap, installation or launch; recovery commands stay available."""
+    if not sys.platform.startswith("linux") or command in ("stop", "status"):
+        return components.validate({})
+    choices = components.load()
+    if command in ("code", "open-code", "coding-setup") and not choices["coding"]:
+        raise components.ComponentError(
+            "Coding is disabled. Enable coding in components.json, run bash setup.sh --skip-coding "
+            "for sandbox prerequisites, then bash setup-coding.sh. External Ollama must provide the configured coder model.")
+    return choices
+
 
 USAGE = """commands:
   install [--no-library]     set up everything (apps, models, documents, coding, library in background)
@@ -45,6 +59,7 @@ def main(argv=None):
         return rest[rest.index(flag) + 1] if flag in rest and rest.index(flag) + 1 < len(rest) else None
 
     try:
+        component_choices(cmd)
         if cmd == "install":
             from .setup import install
             return install(no_library=has("--no-library"))
@@ -147,7 +162,7 @@ def main(argv=None):
         if cmd == "terminal":
             from .terminal import open_offline_terminal
             return open_offline_terminal()
-    except ExternalError as e:
+    except (ExternalError, components.ComponentError) as e:
         print(f"!! {e}")
         return 1
     except KeyboardInterrupt:

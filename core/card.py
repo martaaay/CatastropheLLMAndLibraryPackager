@@ -19,7 +19,7 @@ import time
 
 from . import gpt, ollama, paths
 from .platform import current
-from .share import _skip as share_skip
+from .share import _skip as share_skip, private_component_state
 from .util import human, say
 
 DATA_CHOICES = ("library", "documents", "software", "models")
@@ -194,7 +194,7 @@ def copy_localllm(dst_root, data, src_root=None):
 
     def skip(rel):
         parts = rel.split(os.sep)
-        if parts[-1].endswith((".part", ".copying")):
+        if private_component_state(parts[-1]) or parts[-1].endswith((".part", ".copying")):
             return True
         if parts[0] in ("library", "documents"):
             return parts[0] not in data
